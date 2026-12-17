@@ -1,0 +1,60 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "description": "Choose the lamp to add. Close the Yeelight phone app first: a lamp accepts only one connection at a time.",
+        "data": {
+          "address": "Lamp"
+        }
+      },
+      "bluetooth_confirm": {
+        "description": "Add {name} ({address})? On the next step the lamp starts pulsing and you press its button to pair. Close the Yeelight phone app first."
+      },
+      "reauth_confirm": {
+        "title": "Pair {name} again",
+        "description": "{name} no longer accepts Home Assistant (it was reset, or is now reached through a different Bluetooth adapter or proxy). Stand next to the lamp and continue: it starts pulsing and you press its button."
+      },
+      "pair_failed": {
+        "title": "Pairing did not work",
+        "description": "Make sure the lamp is switched on, in range and not connected to the phone app, then try again."
+      }
+    },
+    "progress": {
+      "pair_bedside": "The lamp is pulsing: press the small button on top of {name} now. Waiting up to {seconds} seconds.",
+      "pair_candela": "If {name} starts pulsing, press its button now. The Candela cannot confirm pairing, so setup continues after {seconds} seconds."
+    },
+    "error": {
+      "not_found": "Home Assistant cannot hear the lamp. Move it closer to a Bluetooth adapter or proxy.",
+      "cannot_connect": "Could not connect to the lamp.",
+      "not_paired": "The button was not pressed in time.",
+      "pair_refused": "The lamp refused pairing. Reset the lamp and try again.",
+      "unknown": "Unexpected error, see the log."
+    },
+    "abort": {
+      "already_configured": "This lamp is already configured.",
+      "no_devices_found": "No Yeelight Bluetooth lamp found. Switch it on and close the phone app.",
+      "not_supported": "This device is not a supported Yeelight lamp.",
+      "reauth_successful": "The lamp is paired again."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "keep_connected": "Keep the Bluetooth connection open",
+          "poll_interval": "State poll interval (seconds)"
+        },
+        "data_description": {
+          "keep_connected": "Faster response. Uses one connection slot of an ESPHome proxy permanently. When off, the connection closes 20 s after the last command.",
+          "poll_interval": "How often to ask the lamp for its state, to notice changes made on the lamp itself."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_found": {
+      "message": "Yeelight lamp {address} is not in range of any Bluetooth adapter or proxy."
+    }
+  }
+}

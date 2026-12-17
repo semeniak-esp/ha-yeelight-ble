@@ -1,0 +1,18 @@
+{
+  "domain": "yeelight_ble",
+  "name": "Yeelight Bluetooth Lamp",
+  "bluetooth": [
+    { "connectable": true, "local_name": "XMCTD_*" },
+    { "connectable": true, "local_name": "yeelight_ms*" }
+  ],
+  "codeowners": ["@semeniak-esp"],
+  "config_flow": true,
+  "dependencies": ["bluetooth_adapters"],
+  "documentation": "https://github.com/semeniak-esp/ha-yeelight-ble",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/semeniak-esp/ha-yeelight-ble/issues",
+  "loggers": ["bleak_retry_connector"],
+  "requirements": [],
+  "version": "0.1.0"
+}

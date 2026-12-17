@@ -1,0 +1,51 @@
+"""Protocol tests. Byte vectors come from real lamp traffic."""
+
+from custom_components.yeelight_ble import protocol as p
+
+
+def test_requests_are_18_bytes_and_match_captures():
+    assert p.pair().hex() == "436702" + "00" * 15
+    assert p.get_state().hex() == "434402" + "00" * 15
+    assert p.power(True).hex() == "434001" + "00" * 15
+    assert p.power(False).hex() == "434002" + "00" * 15
+    assert p.brightness(10).hex() == "43420a" + "00" * 15
+    assert p.temperature(2700, 60).hex() == "43430a8c3c" + "00" * 13
+    assert p.color(255, 80, 0, 100).hex() == "4341ff50000164" + "00" * 11
+
+
+def test_values_are_clamped():
+    assert p.brightness(0)[2] == 1
+    assert p.brightness(500)[2] == 100
+    assert p.temperature(100, 50)[2:4] == (1700).to_bytes(2, "big")
+    assert p.temperature(99999, 50)[2:4] == (6500).to_bytes(2, "big")
+
+
+def test_parse_candela_state():
+    state = p.parse_state(bytes.fromhex("4345015f0207080000000000000000000000"), p.Model.CANDELA)
+    assert state.is_on and state.brightness == 95
+
+
+def test_parse_bedside_state():
+    state = p.parse_state(bytes.fromhex("434501020000000064078f15000000000000"), p.Model.BEDSIDE)
+    assert state.is_on
+    assert state.mode == p.Mode.WHITE
+    assert state.brightness == 100
+    assert state.kelvin == 1935
+    off = p.parse_state(bytes.fromhex("43450201d671000064000015000000000000"), p.Model.BEDSIDE)
+    assert not off.is_on and off.rgb == (0xD6, 0x71, 0x00) and off.kelvin is None
+
+
+def test_parse_pair_and_garbage():
+    assert p.parse_pair(bytes.fromhex("436302" + "00" * 15)) == p.PairStatus.SUCCESS
+    assert p.parse_pair(bytes.fromhex("436303" + "00" * 15)) == p.PairStatus.FAILED
+    assert p.response_code(b"\x00") is None
+    assert p.parse_state(b"\x43\x45", p.Model.BEDSIDE) is None
+
+
+def test_model_from_name():
+    assert p.model_from_name("XMCTD_1234") is p.Model.BEDSIDE
+    assert p.model_from_name("yeelight_ms") is p.Model.CANDELA
+    assert p.model_from_name("yl_candela") is p.Model.CANDELA
+    assert p.model_from_name(None) is None
+    assert p.model_from_name("") is None
+    assert p.model_from_name("LYWSD02") is None
