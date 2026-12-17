@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
@@ -150,3 +151,55 @@ async def test_candela_flicker_start_and_stop(connect):
     assert lamp.state.flicker and lamp.state.brightness == 40
     await lamp.set_state(on=False)
     assert not lamp.state.flicker
+
+
+class SniffedCandela(FakeClient):
+    """A Candela whose replies reach the lamp object via feed_notification."""
+
+    def __init__(self, lamp_ref: list, pair_replies: list[int]):
+        super().__init__(hang_subscribe=True)
+        self.lamp_ref = lamp_ref
+        self.pair_replies = pair_replies
+
+    async def write_gatt_char(self, _uuid, data, *args, **kwargs):
+        self.writes.append(bytes(data))
+        loop = asyncio.get_running_loop()
+        lamp = self.lamp_ref[0]
+        if data[1] == p.Cmd.PAIR:
+            for i, status in enumerate(self.pair_replies):
+                loop.call_later(0.01 * (i + 1), lamp.feed_notification,
+                                bytes([0x43, 0x63, status]) + bytes(15))
+        if data[1] == p.Cmd.GET_STATE:
+            loop.call_soon(lamp.feed_notification, bytes.fromhex("434501140207080000000000000000000000"))
+
+
+async def test_candela_with_sniffed_replies(connect):
+    ref: list = []
+    clients = connect(lambda: SniffedCandela(ref, [p.PairStatus.REQUEST, p.PairStatus.SUCCESS]))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    assert lamp.has_feedback and not lamp.feedback_seen
+    await lamp.pair(timeout=2)  # returns on SUCCESS, well before the timeout
+    assert lamp.feedback_seen
+    state = await lamp.update()
+    assert state.is_on and state.brightness == 20 and not state.flicker
+    assert not clients[0].subscribed
+
+    # Flicker set from HA survives a report with the same brightness...
+    lamp.state = dataclasses.replace(lamp.state, flicker=True)
+    lamp.feed_notification(bytes.fromhex("434501140207080000000000000000000000"))
+    assert lamp.state.flicker
+    # ...and ends when the lamp reports a brightness change (rotated by hand).
+    lamp.feed_notification(bytes.fromhex("434501320207080000000000000000000000"))
+    assert not lamp.state.flicker and lamp.state.brightness == 50
+
+
+async def test_candela_sniffed_pairing_refused(connect):
+    ref: list = []
+    connect(lambda: SniffedCandela(ref, [p.PairStatus.REQUEST, p.PairStatus.FAILED]))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    with pytest.raises(dev.PairingFailedError):
+        await lamp.pair(timeout=2)

@@ -42,6 +42,9 @@ _spec = importlib.util.spec_from_file_location("yeelight_protocol", _PROTO)
 p = importlib.util.module_from_spec(_spec)
 sys.modules["yeelight_protocol"] = p
 _spec.loader.exec_module(p)
+_spec = importlib.util.spec_from_file_location("yeelight_hcimon", _PROTO.with_name("hcimon.py"))
+hcimon = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(hcimon)
 
 T0 = time.monotonic()
 
@@ -86,6 +89,8 @@ class Session:
         self.pair_timeout = pair_timeout
         self.client: BleakClient | None = None
         self.notify = False
+        self.sniff = False
+        self.monitor = None
         self.pair_status: int | None = None
         self.pair_event = asyncio.Event()
         self.state_event = asyncio.Event()
@@ -131,6 +136,7 @@ class Session:
             cached = await BleakScanner.discover(timeout=3, return_adv=True)
             device = next((d for d, _a in cached.values() if d.address.upper() == self.address), None)
             if device is None:
+                log(f"lamp not found; the scan saw {len(cached)} other device(s)")
                 sys.exit("lamp not found (is it powered, in range, and not connected to the app?)")
             log("lamp not advertising right now, trying BlueZ cached entry")
         self.model = self.model or p.model_from_name(device.name) or p.Model.BEDSIDE
@@ -138,12 +144,34 @@ class Session:
             self.use_notify = self.model is not p.Model.CANDELA
         log(f"found {device.name!r}, model {self.model.value}, "
             f"{'notify' if self.use_notify else 'write-only'} mode; connecting ...")
+        if self.sniff:
+            # Read replies from the kernel's HCI monitor channel (like btmon)
+            # instead of subscribing through BlueZ. Must start before connecting
+            # so the connection handle is seen.
+            self.monitor = hcimon.HciMonitor()
+            if not self.monitor.start():
+                sys.exit("--sniff needs root (CAP_NET_RAW): run with sudo")
+            self.monitor.add_listener(
+                self.address,
+                lambda _a, _h, v: self.on_notify(None, bytearray(v)) if p.response_code(v) else None,
+            )
+            log("sniffing replies via the HCI monitor channel")
         self.client = BleakClient(device, disconnected_callback=lambda _c: log("DISCONNECTED"))
         await self.client.connect(timeout=20)
         log("connected")
         return self
 
     async def handshake(self, interactive: bool = False) -> None:
+        if not self.use_notify and self.sniff:
+            self.pair_status = None
+            await self.write(p.pair())
+            status = await self.wait_pair(3)
+            if interactive and status != p.PairStatus.SUCCESS:
+                log(">>> If the lamp is pulsing, press its button now "
+                    f"(waiting up to {self.pair_timeout:.0f}s)")
+                status = await self.wait_pair(self.pair_timeout, skip=status)
+            log(f"pairing answer: {status if status is None else hex(status)}")
+            return
         if not self.use_notify:
             # Write-only mode: the lamp cannot answer, so there is no pairing
             # feedback. Pairing is remembered by the lamp once confirmed.
@@ -170,8 +198,8 @@ class Session:
             log(f"pairing NOT ok (status {status:#x}) - commands will probably be ignored")
 
     async def get_state(self) -> None:
-        if not self.use_notify:
-            log("write-only mode: the lamp cannot report its state (Candela limitation)")
+        if not self.use_notify and not self.sniff:
+            log("write-only mode: the lamp cannot report its state (use --sniff with sudo)")
             return
         self.state_event.clear()
         await self.write(p.get_state())
@@ -186,6 +214,8 @@ class Session:
         if self.client and self.client.is_connected:
             await self.client.disconnect()
             log("disconnected")
+        if self.monitor:
+            self.monitor.stop()
 
 
 async def cmd_scan(args) -> None:
@@ -213,7 +243,9 @@ async def cmd_info(s: Session, args) -> None:
 
 async def run_session(args, action) -> None:
     model = p.Model(args.model) if args.model else None
-    async with Session(args.address.upper(), model, args.pair_timeout, args.use_notify) as s:
+    session = Session(args.address.upper(), model, args.pair_timeout, args.use_notify)
+    session.sniff = args.sniff
+    async with session as s:
         if args.command != "info" or args.pair:
             await s.handshake(interactive=args.command == "pair")
         await action(s)
@@ -240,6 +272,8 @@ async def main() -> None:
                           help="write-only, never subscribe (default for Candela, whose firmware "
                                "never acknowledges the subscription and then stalls the link)")
         sp.add_argument("--wait", type=float, default=1.5, help="seconds to listen afterwards")
+        sp.add_argument("--sniff", action="store_true",
+                        help="read replies from the HCI monitor channel (needs sudo; Candela)")
         return sp
 
     lamp_cmd("info", "dump GATT services").add_argument("--pair", action="store_true")
@@ -283,8 +317,8 @@ async def main() -> None:
         await s.get_state()
 
     async def monitor(s: Session, seconds: float) -> None:
-        if not s.use_notify:
-            log("monitor needs --notify; on the Candela that stalls the link after ~30 s")
+        if not s.use_notify and not s.sniff:
+            log("monitor needs --sniff (sudo) on the Candela")
         log("listening ... (rotate / tap the lamp)")
         end = time.monotonic() + seconds
         while time.monotonic() < end:

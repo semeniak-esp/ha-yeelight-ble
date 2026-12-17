@@ -54,3 +54,8 @@ def test_model_from_name():
 def test_candela_flicker_packet():
     # Verified on a real Candela: starts its built-in candle flicker.
     assert p.candela_flicker().hex() == "434a020101" + "00" * 13
+
+
+def test_candela_state_mode_byte():
+    state = p.parse_state(bytes.fromhex("434501460207080000000000000000000000"), p.Model.CANDELA)
+    assert state.brightness == 70 and state.mode == 2 and not state.flicker

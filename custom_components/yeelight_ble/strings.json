@@ -43,11 +43,13 @@
       "init": {
         "data": {
           "keep_connected": "Keep the Bluetooth connection open",
-          "poll_interval": "State poll interval (seconds)"
+          "poll_interval": "State poll interval (seconds, 0 = off)",
+          "sniff": "Read the Candela's state (Bluetooth monitor)"
         },
         "data_description": {
           "keep_connected": "Faster response. Uses one connection slot of an ESPHome proxy permanently. When off, the connection closes 20 s after the last command.",
-          "poll_interval": "How often to ask the lamp for its state, to notice changes made on the lamp itself."
+          "poll_interval": "How often to ask the lamp for its state. Changes made on the lamp itself are also reported immediately while connected.",
+          "sniff": "The Candela cannot be subscribed to, but it sends its state anyway. Home Assistant reads it from the Linux Bluetooth monitor (needs a local adapter and the NET_RAW capability; HA OS has it). Turn off if it causes problems: the lamp then stays write-only."
         }
       }
     }

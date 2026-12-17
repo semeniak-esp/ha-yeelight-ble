@@ -25,6 +25,7 @@ from .const import (
     CONF_KEEP_CONNECTED,
     CONF_MODEL,
     CONF_POLL_INTERVAL,
+    CONF_SNIFF,
     DEFAULT_KEEP_CONNECTED,
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
@@ -142,6 +143,13 @@ class YeelightBleConfigFlow(ConfigFlow, domain=DOMAIN):
             raise CannotConnectError("not found")
         lamp = YeelightBleLamp(ble_device, self._model, keep_connected=False)
         timeout = CANDELA_PAIR_WAIT if lamp.write_only else PAIR_TIMEOUT
+        detach = None
+        if lamp.write_only:
+            # With the HCI monitor the Candela's pairing answer can be read,
+            # so setup continues as soon as the lamp confirms.
+            from . import async_monitor_attach  # noqa: PLC0415 - avoid import cycle
+
+            detach = async_monitor_attach(self.hass, lamp)
         try:
             await lamp.pair(timeout)
         except NotPairedError:
@@ -155,6 +163,8 @@ class YeelightBleConfigFlow(ConfigFlow, domain=DOMAIN):
             raise
         finally:
             await lamp.disconnect()
+            if detach is not None:
+                detach()
 
     async def async_step_pair(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if self._pair_task is None:
@@ -210,17 +220,21 @@ class YeelightBleOptionsFlow(OptionsFlow):
             return self.async_create_entry(data=user_input)
         model = Model(self.config_entry.data[CONF_MODEL])
         options = self.config_entry.options
-        schema: dict[Any, Any] = {
+        lamp = getattr(self.config_entry, "runtime_data", None)
+        feedback = bool(lamp and lamp.lamp.has_feedback)
+        keep_default = DEFAULT_KEEP_CONNECTED[model]
+        poll_default = DEFAULT_POLL_INTERVAL[model]
+        if model is Model.CANDELA and feedback:
+            keep_default, poll_default = True, 60
+        schema: dict[Any, Any] = {}
+        if model is Model.CANDELA:
+            schema[vol.Required(CONF_SNIFF, default=options.get(CONF_SNIFF, True))] = bool
+        schema[
             vol.Required(
-                CONF_KEEP_CONNECTED,
-                default=options.get(CONF_KEEP_CONNECTED, DEFAULT_KEEP_CONNECTED[model]),
-            ): bool,
-        }
-        if model is Model.BEDSIDE:  # the Candela cannot report state, nothing to poll
-            schema[
-                vol.Required(
-                    CONF_POLL_INTERVAL,
-                    default=options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL[model]),
-                )
-            ] = vol.All(vol.Coerce(int), vol.Range(min=10, max=3600))
+                CONF_KEEP_CONNECTED, default=options.get(CONF_KEEP_CONNECTED, keep_default)
+            )
+        ] = bool
+        schema[
+            vol.Required(CONF_POLL_INTERVAL, default=options.get(CONF_POLL_INTERVAL, poll_default))
+        ] = vol.All(vol.Coerce(int), vol.Range(min=0, max=3600))
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema))

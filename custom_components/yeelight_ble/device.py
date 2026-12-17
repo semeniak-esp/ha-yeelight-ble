@@ -21,6 +21,7 @@ Design notes (the reasons this exists rather than a thin wrapper):
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Callable
 import contextlib
 import logging
@@ -78,6 +79,12 @@ class YeelightBleLamp:
         self.keep_connected = keep_connected
         # Candela: no notifications (see module docstring).
         self.write_only = model is p.Model.CANDELA if write_only is None else write_only
+        # Replies delivered from outside (HCI monitor sniffing, see hcimon.py)
+        # instead of a GATT subscription. Set by the integration.
+        self.external_notify = False
+        # True once a reply actually arrived (e.g. not via a remote proxy,
+        # which the local monitor cannot see).
+        self.feedback_seen = False
 
         self.state: p.LampState | None = None
         self.version: p.VersionInfo | None = None
@@ -105,6 +112,16 @@ class YeelightBleLamp:
     @property
     def name(self) -> str:
         return self._ble_device.name or self.address
+
+    @property
+    def has_feedback(self) -> bool:
+        """True when the lamp's replies (state, pairing) reach us."""
+        return not self.write_only or self.external_notify
+
+    def feed_notification(self, data: bytes) -> None:
+        """Handle a reply received outside the GATT client (HCI monitor)."""
+        self.feedback_seen = True
+        self._on_notify(None, bytearray(data))
 
     @property
     def is_connected(self) -> bool:
@@ -188,10 +205,7 @@ class YeelightBleLamp:
     async def _handshake(self, interactive_pair_timeout: float) -> None:
         assert self._client is not None
         if self.write_only:
-            # No feedback possible. A lamp that is already paired accepts this
-            # silently; a new one pulses until its button is pressed.
-            await self._write(p.pair())
-            await asyncio.sleep(interactive_pair_timeout or 0.3)
+            await self._handshake_write_only(interactive_pair_timeout)
             return
 
         # Subscribe first so we can read the pairing answer.
@@ -228,6 +242,28 @@ class YeelightBleLamp:
 
         if self.version is None:
             await self._write(p.get_version())
+
+    async def _handshake_write_only(self, interactive_pair_timeout: float) -> None:
+        """Candela: never subscribe. Replies, if any, arrive via external_notify.
+
+        Seen on a real Candela: it answers the pair request with 01 (request)
+        even when already paired and accepts commands anyway; 02 (success)
+        follows once its button is pressed or it is touched.
+        """
+        self._pair_status = None
+        self._pair_event.clear()
+        await self._write(p.pair())
+        if interactive_pair_timeout <= 0:
+            await asyncio.sleep(0.3)
+            return
+        if not self.has_feedback:
+            # No way to know: give the user time to press the button.
+            await asyncio.sleep(interactive_pair_timeout)
+            return
+        status = await self._wait_pair(interactive_pair_timeout, skip=p.PairStatus.REQUEST)
+        if status in (p.PairStatus.FAILED, p.PairStatus.UNKNOWN, p.PairStatus.DISCONNECTING):
+            raise PairingFailedError(f"{self.name} refused pairing (status {status:#x})")
+        _LOGGER.debug("%s: pairing answer %s", self.name, status)
 
     async def _wait_pair(self, timeout: float, skip: int | None = None) -> int | None:
         deadline = time.monotonic() + timeout
@@ -322,6 +358,16 @@ class YeelightBleLamp:
         ):
             _LOGGER.debug("%s: ignoring stale state %s", self.name, state)
             return
+        old = self.state
+        if (
+            old is not None
+            and old.flicker
+            and state.is_on
+            and state.brightness == old.brightness
+        ):
+            # The lamp does not report the flicker. It ends on any brightness
+            # or power change, so it is still running if neither changed.
+            state = dataclasses.replace(state, flicker=True)
         self.state = state
         self._fire_callbacks()
 
@@ -331,13 +377,13 @@ class YeelightBleLamp:
         """Connect and pair.
 
         Bedside: waits up to `timeout` for the button press and confirms it.
-        Write-only lamps: sends the request and waits `timeout` seconds for
-        the user to press the button (the lamp cannot confirm).
+        Candela: sends the request; with feedback waits for the confirmation,
+        without it simply waits `timeout` seconds for the button press.
         """
         async with self._lock:
             await self._disconnect()
             await self._connect(interactive_pair_timeout=timeout)
-            if not self.write_only:
+            if self.has_feedback:
                 with contextlib.suppress(BleakError, TimeoutError):
                     await self._write(p.get_state())
                     await asyncio.sleep(0.5)
@@ -345,14 +391,14 @@ class YeelightBleLamp:
 
     async def update(self) -> p.LampState | None:
         """Ask the lamp for its state. Returns the latest known state."""
-        if self.write_only:
+        if not self.has_feedback:
             return self.state
         if time.monotonic() - self._last_command < TRANSITION_QUIET_TIME:
             return self.state
         async with self._lock:
             self._state_event.clear()
             await self._send([p.get_state()])
-            if self._notify_active:
+            if self._notify_active or self.external_notify:
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(STATE_RESPONSE_TIMEOUT):
                         await self._state_event.wait()

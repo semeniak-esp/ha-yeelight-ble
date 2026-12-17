@@ -220,7 +220,8 @@ def parse_state(data: bytes | bytearray, model: Model) -> LampState | None:
         return None
     is_on = data[2] == POWER_ON
     if model is Model.CANDELA:
-        # 43 45 <power> <brightness> <mode?> ...
+        # 43 45 <power> <brightness> <mode>. Verified: the mode byte stays 2
+        # while the candle flicker runs, so the flicker cannot be read back.
         return LampState(is_on=is_on, brightness=data[3], mode=data[4])
     # 43 45 <power> <mode> <r> <g> <b> <w> <brightness> <kelvin hi> <kelvin lo>
     mode = data[3]

@@ -104,15 +104,16 @@ class YeelightBleLight(CoordinatorEntity[YeelightBleCoordinator], RestoreEntity,
 
     @property
     def available(self) -> bool:
-        if self._lamp.write_only:
+        if not self._lamp.has_feedback:
             # Nothing to poll: available while HA still hears the lamp advertise.
             return bluetooth.async_address_present(self.hass, self._lamp.address, connectable=True)
         return self.coordinator.last_update_success
 
     @property
     def assumed_state(self) -> bool:
-        # Write-only lamps never confirm; HA then shows separate on/off buttons.
-        return self._lamp.write_only
+        # Without replies HA cannot know the state; it then shows separate
+        # on/off buttons instead of a toggle.
+        return self._lamp.write_only and not self._lamp.feedback_seen
 
     @property
     def is_on(self) -> bool | None:

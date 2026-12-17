@@ -4,20 +4,30 @@ Custom integration for the Bluetooth-only Yeelight lamps:
 
 | Lamp | BLE name | Control | State shown in HA |
 |---|---|---|---|
-| **Candela** (YLFW01YL) | `yeelight_ms` | on/off, brightness, **Candle** flicker effect | last state set from HA (the lamp cannot report it, see below) |
+| **Candela** (YLFW01YL) | `yeelight_ms` | on/off, brightness, **Candle** flicker effect | read from the lamp, live, via the Bluetooth monitor; otherwise the last state set from HA (see below) |
 | **Bedside lamp** (MJCTD01YL) | `XMCTD_*` | on/off, brightness, white 1700–6500 K, RGB | read from the lamp, polled |
 
 Written from scratch. The protocol facts come from public sources and from tests on a real Candela.
 
-## Why the Candela behaves differently
+## How the Candela is handled
 
-The Candela firmware never confirms the Bluetooth write that turns on notifications (the lamp's replies). Both BlueZ (Linux / HA OS) and ESPHome Bluetooth proxies wait for that confirmation. Meanwhile they queue every following command, then drop the link after the 30 s ATT timeout. This explains the "connected but not controllable" and constant reconnect problems seen with other integrations.
+The Candela firmware never confirms the Bluetooth write that subscribes to its replies. Both BlueZ (Linux / HA OS) and ESPHome Bluetooth proxies wait for that confirmation. Meanwhile they queue every following command, then drop the link after the 30 s ATT timeout. This explains the "connected but not controllable" and constant reconnect problems seen with other integrations.
 
-This integration never subscribes on the Candela. It only writes commands. The link stays stable and commands work right away. The cost is that the lamp cannot tell HA its state:
+So this integration **never subscribes** on the Candela; it only writes commands. The link stays stable and commands work right away.
+
+The lamp sends its replies anyway, without a subscription; the official Yeelight app relies on exactly this. BlueZ throws such replies away, so the integration reads them from the **Linux Bluetooth monitor channel** instead: the read-only copy of all Bluetooth traffic that `btmon` uses. Nothing is ever sent on it. With it:
+
+- HA shows the lamp's **real state**, including changes made on the lamp itself (rotate, tap). They are reported within a fraction of a second while connected.
+- The connection is kept open and the state is polled every 60 s as a fallback (both changeable in the options).
+- Setup can confirm the Candela's pairing.
+
+Requirements: a Bluetooth adapter on the Home Assistant machine (ESPHome proxies are remote, so the monitor cannot see their traffic) and the `NET_RAW` capability. HA OS has it. For Docker, run the container with `network_mode: host` and `cap_add: [NET_ADMIN, NET_RAW]`.
+
+**Without the monitor** (no permission, a proxy, or the *Read the Candela's state* option turned off), the Candela stays write-only:
 
 - HA shows the last state it set, and keeps it across restarts.
 - The light is marked as *assumed state*, so the HA UI shows separate on/off buttons.
-- A change made on the lamp itself (rotating or tapping it) is not seen by HA.
+- A change made on the lamp itself is not seen by HA.
 - The light is unavailable when HA no longer hears the lamp advertising.
 
 ## Candle effect (Candela)
@@ -61,8 +71,9 @@ The lamp remembers which Bluetooth adapter it is paired with. If you later reach
 
 *Settings → Devices & services → Yeelight Bluetooth Lamp → Configure*
 
-- **Keep the Bluetooth connection open**: faster response, but it permanently uses one connection slot of an ESPHome proxy (they have about 3). When off, the connection closes 20 s after the last command. Default: on for Bedside, off for Candela.
-- **State poll interval** (Bedside only): how often to ask the lamp for its state. Default 60 s.
+- **Read the Candela's state (Bluetooth monitor)** (Candela only): see [How the Candela is handled](#how-the-candela-is-handled). Default: on; falls back to write-only by itself if the monitor cannot be opened.
+- **Keep the Bluetooth connection open**: faster response, and on the Candela needed to see changes made on the lamp itself. It permanently uses one connection slot of an ESPHome proxy (they have about 3). When off, the connection closes 20 s after the last command. Default: on, except a Candela without state feedback.
+- **State poll interval**: how often to ask the lamp for its state, 0 = never. Default 60 s (Candela without state feedback: 0).
 
 ## Test utility
 

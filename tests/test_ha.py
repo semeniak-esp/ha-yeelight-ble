@@ -147,3 +147,60 @@ async def test_candela_light(hass: HomeAssistant, monkeypatch) -> None:
         )
         assert hass.states.get(entity_id).state == "off"
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_candela_with_monitor_feedback(hass: HomeAssistant, monkeypatch, no_hci_monitor) -> None:
+    """Monitor available: real state, manual changes on the lamp show up in HA."""
+    from custom_components.yeelight_ble.const import DOMAIN as D
+
+    from .hci_frames import le_connection_complete, notification
+
+    no_hci_monitor.return_value = True
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=ADDRESS, title="Candela",
+        data={CONF_ADDRESS: ADDRESS, CONF_MODEL: "Candela"},
+    )
+    entry.add_to_hass(hass)
+
+    def monitor():
+        return hass.data[D]["hci_monitor"]
+
+    class Lamp(FakeClient):
+        def __init__(self):
+            super().__init__(hang_subscribe=True)
+            monitor().handle_frame(le_connection_complete(0x40, ADDRESS))
+
+        async def write_gatt_char(self, _uuid, data, *args, **kwargs):
+            self.writes.append(bytes(data))
+            if data[1] == 0x44:  # get state -> lamp replies on, 70 %, steady
+                monitor().handle_frame(
+                    notification(0x40, bytes.fromhex("434501460207080000000000000000000000"))
+                )
+
+    clients: list = []
+
+    async def fake_establish(*_a, **_k):
+        clients.append(Lamp())
+        return clients[-1]
+
+    monkeypatch.setattr(dev, "establish_connection", fake_establish)
+    monkeypatch.setattr(dev, "INTER_COMMAND_DELAY", 0)
+    p1, p2, p3, p4 = bt_patches()
+    with p1, p2, p3, p4:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        state = hass.states.get("light.candela")
+        assert state.state == STATE_ON
+        assert state.attributes["brightness"] == round(70 * 255 / 100)
+        assert state.attributes.get("assumed_state") is None
+        assert not clients[0].subscribed
+
+        # Someone turns the lamp off by hand: the lamp pushes its new state.
+        monitor().handle_frame(
+            notification(0x40, bytes.fromhex("434502460207080000000000000000000000"))
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get("light.candela").state == "off"
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert "hci_monitor" not in hass.data.get(D, {})  # stopped with the last lamp
