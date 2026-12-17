@@ -9,9 +9,12 @@ from homeassistant.components import bluetooth
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_TEMP_KELVIN,
+    ATTR_EFFECT,
     ATTR_RGB_COLOR,
+    EFFECT_OFF,
     ColorMode,
     LightEntity,
+    LightEntityFeature,
 )
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant
@@ -28,6 +31,8 @@ from .device import NotPairedError, PairingFailedError, YeelightError
 from .protocol import MAX_KELVIN, MIN_KELVIN, LampState, Mode, Model
 
 _LOGGER = logging.getLogger(__name__)
+
+EFFECT_CANDLE = "Candle"
 
 
 async def async_setup_entry(
@@ -72,6 +77,8 @@ class YeelightBleLight(CoordinatorEntity[YeelightBleCoordinator], RestoreEntity,
         else:
             self._attr_supported_color_modes = {ColorMode.BRIGHTNESS}
             self._attr_color_mode = ColorMode.BRIGHTNESS
+            self._attr_supported_features = LightEntityFeature.EFFECT
+            self._attr_effect_list = [EFFECT_CANDLE]
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -88,6 +95,7 @@ class YeelightBleLight(CoordinatorEntity[YeelightBleCoordinator], RestoreEntity,
             kelvin=last.attributes.get(ATTR_COLOR_TEMP_KELVIN),
             rgb=last.attributes.get(ATTR_RGB_COLOR),
             mode=Mode.COLOR if last.attributes.get("color_mode") == ColorMode.RGB else Mode.WHITE,
+            flicker=last.state == STATE_ON and last.attributes.get(ATTR_EFFECT) == EFFECT_CANDLE,
         )
 
     @property
@@ -137,13 +145,21 @@ class YeelightBleLight(CoordinatorEntity[YeelightBleCoordinator], RestoreEntity,
         return tuple(self._state.rgb) if self._state.rgb else None
 
 
+    @property
+    def effect(self) -> str | None:
+        if self._lamp.model is not Model.CANDELA or self._state is None:
+            return None
+        return EFFECT_CANDLE if self._state.flicker else EFFECT_OFF
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         brightness = kwargs.get(ATTR_BRIGHTNESS)
+        effect = kwargs.get(ATTR_EFFECT)
         await self._run(
             on=True,
             brightness=_to_lamp_brightness(brightness) if brightness is not None else None,
             kelvin=kwargs.get(ATTR_COLOR_TEMP_KELVIN),
             rgb=kwargs.get(ATTR_RGB_COLOR),
+            flicker=None if effect is None else effect == EFFECT_CANDLE,
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:

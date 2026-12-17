@@ -366,9 +366,16 @@ class YeelightBleLamp:
         brightness: int | None = None,
         kelvin: int | None = None,
         rgb: tuple[int, int, int] | None = None,
+        flicker: bool | None = None,
     ) -> None:
-        """Change power, brightness (1-100), white temperature or colour."""
+        """Change power, brightness (1-100), white temperature, colour or effect.
+
+        `flicker`: True starts the Candela's candle effect, False stops it,
+        None leaves it as it is. Any brightness change also stops it (lamp
+        behaviour).
+        """
         current = self.state
+        was_flickering = bool(current and current.flicker and current.is_on)
         packets: list[bytes] = []
         if not on:
             packets.append(p.power(False))
@@ -380,8 +387,11 @@ class YeelightBleLamp:
                 packets.append(p.temperature(kelvin, level))
             elif self.model is p.Model.BEDSIDE and rgb is not None:
                 packets.append(p.color(*rgb, level))
-            elif brightness is not None:
+            elif brightness is not None or (flicker is False and was_flickering):
+                # Also the way to stop the flicker: a brightness write.
                 packets.append(p.brightness(level))
+            if flicker and self.model is p.Model.CANDELA:
+                packets.append(p.candela_flicker())
 
         async with self._lock:
             self._expected_power = on
@@ -397,6 +407,7 @@ class YeelightBleLamp:
             mode=current.mode if current else None,
             rgb=current.rgb if current else None,
             kelvin=current.kelvin if current else None,
+            flicker=was_flickering,
         )
         if on:
             if brightness is not None:
@@ -405,5 +416,11 @@ class YeelightBleLamp:
                 new.kelvin, new.mode = kelvin, p.Mode.WHITE
             elif rgb is not None:
                 new.rgb, new.mode = rgb, p.Mode.COLOR
+            if brightness is not None or kelvin is not None or rgb is not None or flicker is False:
+                new.flicker = False
+            if flicker and self.model is p.Model.CANDELA:
+                new.flicker = True
+        else:
+            new.flicker = False
         self.state = new
         self._fire_callbacks()

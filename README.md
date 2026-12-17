@@ -4,7 +4,7 @@ Custom integration for the Bluetooth-only Yeelight lamps:
 
 | Lamp | BLE name | Control | State shown in HA |
 |---|---|---|---|
-| **Candela** (YLFW01YL) | `yeelight_ms` | on/off, brightness | last state set from HA (the lamp cannot report it, see below) |
+| **Candela** (YLFW01YL) | `yeelight_ms` | on/off, brightness, **Candle** flicker effect | last state set from HA (the lamp cannot report it, see below) |
 | **Bedside lamp** (MJCTD01YL) | `XMCTD_*` | on/off, brightness, white 1700–6500 K, RGB | read from the lamp, polled |
 
 Written from scratch. The protocol facts come from public sources and from tests on a real Candela.
@@ -19,6 +19,10 @@ This integration never subscribes on the Candela. It only writes commands. The l
 - The light is marked as *assumed state*, so the HA UI shows separate on/off buttons.
 - A change made on the lamp itself (rotating or tapping it) is not seen by HA.
 - The light is unavailable when HA no longer hears the lamp advertising.
+
+## Candle effect (Candela)
+
+Choose the **Candle** effect on the light to start the Candela's own built-in flicker. Choosing no effect, or changing the brightness, returns it to a steady light (that is how the lamp itself behaves).
 
 ## Installation
 
@@ -108,3 +112,4 @@ All packets are 18 bytes: `0x43`, a command code, then the payload, zero padded.
 | colour | `43 41 <r> <g> <b> 01 <pct>` |
 | get state | `43 44 02` → Bedside `43 45 <on> <mode> <r> <g> <b> <w> <pct> <k hi> <k lo>`; Candela `43 45 <on> <pct> <mode>` |
 | version | `43 5c` → `43 5d ...` |
+| Candela candle flicker | `43 4a 02 01 01` (any brightness command stops it; flow numbers 0 and 3 make the lamp drop the connection) |

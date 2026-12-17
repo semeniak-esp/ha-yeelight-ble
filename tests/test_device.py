@@ -128,3 +128,25 @@ async def test_stale_state_after_command_is_ignored(connect):
     await lamp.set_state(on=False)
     lamp._on_notify(None, bytearray.fromhex("434501020000000032078f15000000000000"))
     assert lamp.state.is_on is False
+
+
+async def test_candela_flicker_start_and_stop(connect):
+    clients = connect(lambda: FakeClient(hang_subscribe=True))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    await lamp.set_state(on=True, flicker=True)
+    assert [w[:5].hex() for w in clients[0].writes][-2:] == ["4340010000", "434a020101"]
+    assert lamp.state.flicker
+    # Stopping = a brightness write at the current level.
+    await lamp.set_state(on=True, flicker=False)
+    assert clients[0].writes[-1][:3].hex() == "434264"
+    assert not lamp.state.flicker
+    # Brightness change while flickering ends the effect (lamp behaviour).
+    await lamp.set_state(on=True, flicker=True)
+    await lamp.set_state(on=True, brightness=20)
+    assert not lamp.state.flicker
+    # Brightness + effect together: brightness first, then flicker.
+    await lamp.set_state(on=True, brightness=40, flicker=True)
+    assert [w[:3].hex() for w in clients[0].writes[-2:]] == ["434228", "434a02"]
+    assert lamp.state.flicker and lamp.state.brightness == 40
+    await lamp.set_state(on=False)
+    assert not lamp.state.flicker

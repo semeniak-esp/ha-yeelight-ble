@@ -255,6 +255,9 @@ async def main() -> None:
     c.add_argument("rgb", type=int, nargs=3)
     c.add_argument("--brightness", type=int, default=100)
     lamp_cmd("raw", "send raw hex packet (padded to 18 bytes)").add_argument("hex")
+    sq = lamp_cmd("sequence", "send several packets on one connection, with a pause after each")
+    sq.add_argument("steps", nargs="+", help="hex packets, optionally LABEL=hex")
+    sq.add_argument("--pause", type=float, default=6)
     lamp_cmd("monitor", "stay connected and print notifications").add_argument(
         "--seconds", type=float, default=60)
     lamp_cmd("demo", "run through all commands")
@@ -287,6 +290,13 @@ async def main() -> None:
         while time.monotonic() < end:
             await asyncio.sleep(1)
 
+    async def sequence(s: Session) -> None:
+        for step in args.steps:
+            label, _, hexdata = step.rpartition("=")
+            log(f">>> {label or 'step'}: sending {hexdata}")
+            await s.write(bytes.fromhex(hexdata).ljust(p.PACKET_LENGTH, b"\0"))
+            await asyncio.sleep(args.pause)
+
     actions = {
         "info": lambda s: cmd_info(s, args),
         "pair": lambda s: s.get_state(),
@@ -297,6 +307,7 @@ async def main() -> None:
         "temp": lambda s: s.write(p.temperature(args.kelvin, args.brightness)),
         "color": lambda s: s.write(p.color(*args.rgb, args.brightness)),
         "raw": lambda s: s.write(bytes.fromhex(args.hex).ljust(p.PACKET_LENGTH, b"\0")),
+        "sequence": sequence,
         "monitor": lambda s: monitor(s, args.seconds),
         "demo": demo,
     }

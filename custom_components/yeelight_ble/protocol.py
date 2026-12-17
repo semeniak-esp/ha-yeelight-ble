@@ -39,6 +39,7 @@ class Cmd(IntEnum):
     BRIGHTNESS = 0x42
     TEMPERATURE = 0x43
     GET_STATE = 0x44
+    FLOW = 0x4A
     GET_NAME = 0x52
     GET_VERSION = 0x5C
     GET_SERIAL = 0x5E
@@ -164,6 +165,18 @@ def get_serial() -> bytes:
     return _packet(Cmd.GET_SERIAL)
 
 
+# Candela built-in candle flicker. Taken from the official Yeelight app
+# ("Gingko" = Candela, flow mode) and verified on a real lamp. Any brightness
+# command returns the lamp to a steady light. Flow numbers 0 and 3 make the
+# Candela drop the connection, so only 2 is ever sent.
+CANDELA_FLICKER_FLOW = 0x02
+
+
+def candela_flicker() -> bytes:
+    """Start the Candela's own candle flicker (flow number, packet 1, start)."""
+    return _packet(Cmd.FLOW, CANDELA_FLICKER_FLOW, 0x01, 0x01)
+
+
 # --- responses ----------------------------------------------------------------
 
 
@@ -176,6 +189,8 @@ class LampState:
     mode: int | None = None
     rgb: tuple[int, int, int] | None = None
     kelvin: int | None = None
+    flicker: bool = False  # Candela candle effect running
+
 
 
 @dataclass(slots=True)

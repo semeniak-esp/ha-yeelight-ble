@@ -49,3 +49,8 @@ def test_model_from_name():
     assert p.model_from_name(None) is None
     assert p.model_from_name("") is None
     assert p.model_from_name("LYWSD02") is None
+
+
+def test_candela_flicker_packet():
+    # Verified on a real Candela: starts its built-in candle flicker.
+    assert p.candela_flicker().hex() == "434a020101" + "00" * 13
