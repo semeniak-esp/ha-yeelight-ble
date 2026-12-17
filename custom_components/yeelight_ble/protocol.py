@@ -170,6 +170,7 @@ def get_serial() -> bytes:
 # command returns the lamp to a steady light. Flow numbers 0 and 3 make the
 # Candela drop the connection, so only 2 is ever sent.
 CANDELA_FLICKER_FLOW = 0x02
+CANDELA_MODE_FLOW = 0x03  # mode byte in the Candela state reply
 
 
 def candela_flicker() -> bytes:
@@ -220,9 +221,11 @@ def parse_state(data: bytes | bytearray, model: Model) -> LampState | None:
         return None
     is_on = data[2] == POWER_ON
     if model is Model.CANDELA:
-        # 43 45 <power> <brightness> <mode>. Verified: the mode byte stays 2
-        # while the candle flicker runs, so the flicker cannot be read back.
-        return LampState(is_on=is_on, brightness=data[3], mode=data[4])
+        # 43 45 <power> <brightness> <mode>: 2 = steady ("sunshine"),
+        # 3 = flow (candle flicker), per the official app's state parser.
+        return LampState(
+            is_on=is_on, brightness=data[3], mode=data[4], flicker=data[4] == CANDELA_MODE_FLOW
+        )
     # 43 45 <power> <mode> <r> <g> <b> <w> <brightness> <kelvin hi> <kelvin lo>
     mode = data[3]
     kelvin = (data[9] << 8) | data[10]

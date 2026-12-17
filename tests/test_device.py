@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
@@ -186,11 +185,9 @@ async def test_candela_with_sniffed_replies(connect):
     assert state.is_on and state.brightness == 20 and not state.flicker
     assert not clients[0].subscribed
 
-    # Flicker set from HA survives a report with the same brightness...
-    lamp.state = dataclasses.replace(lamp.state, flicker=True)
-    lamp.feed_notification(bytes.fromhex("434501140207080000000000000000000000"))
+    # The lamp reports the flicker itself (mode 3) and its end (mode 2).
+    lamp.feed_notification(bytes.fromhex("434501140307080000000000000000000000"))
     assert lamp.state.flicker
-    # ...and ends when the lamp reports a brightness change (rotated by hand).
     lamp.feed_notification(bytes.fromhex("434501320207080000000000000000000000"))
     assert not lamp.state.flicker and lamp.state.brightness == 50
 

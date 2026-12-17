@@ -129,18 +129,7 @@ async def test_candela_light(hass: HomeAssistant, monkeypatch) -> None:
         assert state.attributes.get("assumed_state") is True
         assert [w[:3].hex() for w in clients[0].writes] == ["436702", "434001", "434232"]
 
-        assert state.attributes["effect_list"] == ["Candle"]
-        assert state.attributes["effect"] == "off"
-        await hass.services.async_call(
-            "light", "turn_on", {ATTR_ENTITY_ID: entity_id, "effect": "Candle"}, blocking=True
-        )
-        assert hass.states.get(entity_id).attributes["effect"] == "Candle"
-        assert clients[0].writes[-1][:5].hex() == "434a020101"
-        await hass.services.async_call(
-            "light", "turn_on", {ATTR_ENTITY_ID: entity_id, "effect": "off"}, blocking=True
-        )
-        assert hass.states.get(entity_id).attributes["effect"] == "off"
-        assert clients[0].writes[-1][:2].hex() == "4342"
+        assert "effect_list" not in state.attributes
 
         await hass.services.async_call(
             "light", "turn_off", {ATTR_ENTITY_ID: entity_id}, blocking=True

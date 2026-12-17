@@ -21,7 +21,6 @@ Design notes (the reasons this exists rather than a thin wrapper):
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 from collections.abc import Callable
 import contextlib
 import logging
@@ -358,16 +357,6 @@ class YeelightBleLamp:
         ):
             _LOGGER.debug("%s: ignoring stale state %s", self.name, state)
             return
-        old = self.state
-        if (
-            old is not None
-            and old.flicker
-            and state.is_on
-            and state.brightness == old.brightness
-        ):
-            # The lamp does not report the flicker. It ends on any brightness
-            # or power change, so it is still running if neither changed.
-            state = dataclasses.replace(state, flicker=True)
         self.state = state
         self._fire_callbacks()
 

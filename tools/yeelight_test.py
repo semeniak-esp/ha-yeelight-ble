@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import importlib.util
 from pathlib import Path
 import sys
@@ -70,6 +71,36 @@ def describe(data: bytes, model: p.Model) -> str:
     if code == p.Resp.NAME:
         return f"NAME {bytes(data[5:5 + data[4]]).decode(errors='replace')}"
     return "unknown"
+
+
+def adapters() -> list[str | None]:
+    names = sorted(p_.name for p_ in Path("/sys/class/bluetooth").glob("hci*") if ":" not in p_.name)
+    return names or [None]
+
+
+async def find_on_all_adapters(address: str, timeout: float):
+    """Scan on every adapter at once; the first one that sees the lamp wins.
+
+    Its BLEDevice then also makes the connection go through that adapter.
+    (A machine can have an adapter that is up but hears nothing.)
+    """
+    tasks = [
+        asyncio.create_task(BleakScanner.find_device_by_address(address, timeout=timeout, adapter=a))
+        for a in adapters()
+    ]
+    found = None
+    try:
+        for next_done in asyncio.as_completed(tasks):
+            with contextlib.suppress(BleakError):
+                if (found := await next_done) is not None:
+                    break
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    if found is not None and isinstance(found.details, dict):
+        log(f"seen via {found.details.get('path', '/?/?/?').split('/')[3]}")
+    return found
 
 
 class Session:
@@ -130,7 +161,7 @@ class Session:
 
     async def __aenter__(self) -> Session:
         log(f"scanning for {self.address} ...")
-        device = await BleakScanner.find_device_by_address(self.address, timeout=30)
+        device = await find_on_all_adapters(self.address, timeout=30)
         if device is None:
             # BlueZ keeps a cache; connecting to a cached entry often still works.
             cached = await BleakScanner.discover(timeout=3, return_adv=True)

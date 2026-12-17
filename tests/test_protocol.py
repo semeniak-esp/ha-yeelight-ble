@@ -57,5 +57,7 @@ def test_candela_flicker_packet():
 
 
 def test_candela_state_mode_byte():
-    state = p.parse_state(bytes.fromhex("434501460207080000000000000000000000"), p.Model.CANDELA)
-    assert state.brightness == 70 and state.mode == 2 and not state.flicker
+    steady = p.parse_state(bytes.fromhex("434501460207080000000000000000000000"), p.Model.CANDELA)
+    flow = p.parse_state(bytes.fromhex("434501460307080000000000000000000000"), p.Model.CANDELA)
+    assert steady.brightness == 70 and not steady.flicker
+    assert flow.flicker
