@@ -282,11 +282,13 @@ def parse_version(
 
 @dataclass
 class BatteryInfo:
-    """Candela battery reply: 43 a1 <status> <percent> <raw...>.
+    """Candela battery reply: 43 a1 <status> <percent> <value a> <value b>.
 
-    Byte 3 is the percentage (reads 100 on a full lamp). The meaning of the
-    status byte and of the two 16-bit values after it (voltage-like, they
-    jitter between readings) is not confirmed yet, so they are kept raw.
+    The lamp's own percentage (byte 3) is useless: on a full discharge it
+    read 100 until ~25 minutes before the lamp went off. The two 16-bit
+    values after it fall with the charge (voltage-like); value b is the
+    steadier one and is turned into a level by candela_battery_level().
+    The status byte stayed 03 while discharging; its meaning is unknown.
     """
 
     status: int
@@ -296,6 +298,42 @@ class BatteryInfo:
     @property
     def raw_hex(self) -> str:
         return self.raw.hex()
+
+    @property
+    def value_a(self) -> int:
+        return int.from_bytes(self.raw[2:4], "big")
+
+    @property
+    def value_b(self) -> int:
+        return int.from_bytes(self.raw[4:6], "big")
+
+
+# value b -> charge left (%), measured on a full discharge at one brightness
+# (charge left = share of the remaining run time). The top is flat: value b
+# barely moves over the first half of the charge.
+CANDELA_BATTERY_CURVE: tuple[tuple[int, int], ...] = (
+    (1850, 0),
+    (1900, 6),
+    (1934, 10),
+    (1965, 16),
+    (1991, 21),
+    (2013, 27),
+    (2035, 45),
+    (2045, 55),
+    (2055, 70),
+    (2070, 100),
+)
+
+
+def candela_battery_level(value_b: int) -> int:
+    """Charge level in % from the Candela's battery value b."""
+    curve = CANDELA_BATTERY_CURVE
+    if value_b <= curve[0][0]:
+        return curve[0][1]
+    for (x0, y0), (x1, y1) in zip(curve, curve[1:], strict=False):
+        if value_b <= x1:
+            return round(y0 + (y1 - y0) * (value_b - x0) / (x1 - x0))
+    return curve[-1][1]
 
 
 def parse_battery(data: bytes | bytearray) -> BatteryInfo | None:

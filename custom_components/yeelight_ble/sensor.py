@@ -61,12 +61,11 @@ class CandelaBatterySensor(_CandelaSensor):
 
     @property
     def native_value(self) -> int | None:
-        battery = self._lamp.battery
-        return battery.percent if battery else None
+        return self._lamp.battery_level
 
 
 class CandelaBatteryRawSensor(_CandelaSensor):
-    """Raw battery reply, to work out the meaning of the other bytes."""
+    """Raw battery reply, kept until the status byte is understood."""
 
     _key = "battery_raw"
     _attr_name = "Battery raw"
@@ -86,6 +85,6 @@ class CandelaBatteryRawSensor(_CandelaSensor):
         return {
             "status": raw[0],
             "percent": raw[1],
-            "value_a": int.from_bytes(raw[2:4], "big"),
-            "value_b": int.from_bytes(raw[4:6], "big"),
+            "value_a": battery.value_a,
+            "value_b": battery.value_b,
         }

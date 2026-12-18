@@ -20,8 +20,8 @@ The lamp sends its replies anyway, without a subscription; the official Yeelight
 - HA shows the lamp's **real state**, including changes made on the lamp itself (rotate, tap). They are reported within a fraction of a second while connected.
 - The connection is kept open and the state is polled every 60 s as a fallback (both changeable in the options).
 - Setup can confirm the Candela's pairing.
-- A **Battery** sensor (read every 5 minutes) and the firmware version in the device info.
-- A **Battery raw** diagnostic sensor with the full battery reply. The percentage is confirmed; the other bytes (a status byte and two voltage-like values) are still being worked out. This sensor will be removed once they are understood.
+- A **Battery** sensor (read every 5 minutes) and the firmware version in the device info. The lamp's own percentage stays at 100 until shortly before it runs flat, so the level is worked out from a voltage-like value in the battery reply, measured over a full discharge. It is accurate in the lower half (the part that matters for "charge me soon"); over the first half of a charge it moves little, and the brightness shifts it a bit.
+- A **Battery raw** diagnostic sensor with the full battery reply, kept until the meaning of the status byte (e.g. while charging) is known.
 
 Requirements: a Bluetooth adapter on the Home Assistant machine (ESPHome proxies are remote, so the monitor cannot see their traffic) and the `NET_RAW` capability. HA OS has it. For Docker, run the container with `network_mode: host` and `cap_add: [NET_ADMIN, NET_RAW]`.
 
@@ -121,5 +121,5 @@ All packets are 18 bytes: `0x43`, a command code, then the payload, zero padded.
 | colour | `43 41 <r> <g> <b> 01 <pct>` |
 | get state | `43 44 02` → Bedside `43 45 <on> <mode> <r> <g> <b> <w> <pct> <k hi> <k lo>`; Candela `43 45 <on> <pct> <mode>` |
 | version | `43 5c` → `43 5d ...` |
-| Candela battery | `43 a0` → `43 a1 <status> <percent> <value a: 2 bytes> <value b: 2 bytes>`; full lamp: `03 64 …` |
+| Candela battery | `43 a0` → `43 a1 <status> <percent> <value a: 2 bytes> <value b: 2 bytes>`; the percent reads 100 almost to the end; value b falls from ~2070 (full) to ~1850 (lamp switches off) |
 | Candela set mode | `43 4a <mode> 01 01`; state reply mode byte: 2 = steady, 3 = flow (candle flicker). Mode 2 started the flicker once in early tests but is ignored since; 0 and 3 make the lamp drop the connection |

@@ -21,6 +21,7 @@ Design notes (the reasons this exists rather than a thin wrapper):
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable
 import contextlib
 import logging
@@ -91,6 +92,8 @@ class YeelightBleLamp:
         self.version: p.VersionInfo | p.TextVersion | None = None
         self.battery: p.BatteryInfo | None = None
         self._battery_read_at = 0.0
+        # Last few battery values b: single readings sometimes dip.
+        self._battery_values: deque[int] = deque(maxlen=3)
 
         self._client: BleakClientWithServiceCache | None = None
         self._lock = asyncio.Lock()
@@ -120,6 +123,14 @@ class YeelightBleLamp:
     def has_feedback(self) -> bool:
         """True when the lamp's replies (state, pairing) reach us."""
         return not self.write_only or self.external_notify
+
+    @property
+    def battery_level(self) -> int | None:
+        """Candela charge level in %, from the median of the last readings."""
+        if not self._battery_values:
+            return None
+        values = sorted(self._battery_values)
+        return p.candela_battery_level(values[len(values) // 2])
 
     def feed_notification(self, data: bytes) -> None:
         """Handle a reply received outside the GATT client (HCI monitor)."""
@@ -355,6 +366,7 @@ class YeelightBleLamp:
         elif code == p.Resp.BATTERY:
             if (battery := p.parse_battery(data)) is not None:
                 self.battery = battery
+                self._battery_values.append(battery.value_b)
                 _LOGGER.debug("%s: battery %s", self.name, battery)
                 self._fire_callbacks()
 
