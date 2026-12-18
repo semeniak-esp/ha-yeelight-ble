@@ -65,7 +65,9 @@ def describe(data: bytes, model: p.Model) -> str:
     if code == p.Resp.STATE:
         return f"STATE {p.parse_state(data, model)}"
     if code == p.Resp.VERSION:
-        return f"VERSION {p.parse_version(data)}"
+        return f"VERSION {p.parse_version(data, model)}"
+    if code == p.Resp.BATTERY:
+        return f"BATTERY {p.parse_battery(data)}"
     if code == p.Resp.SERIAL:
         return f"SERIAL {data[2:].hex()}"
     if code == p.Resp.NAME:

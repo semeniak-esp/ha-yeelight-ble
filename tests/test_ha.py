@@ -165,6 +165,12 @@ async def test_candela_with_monitor_feedback(hass: HomeAssistant, monkeypatch, n
                 monitor().handle_frame(
                     notification(0x40, bytes.fromhex("434501460207080000000000000000000000"))
                 )
+            if data[1] == 0xA0:  # battery
+                monitor().handle_frame(
+                    notification(0x40, bytes.fromhex("43a103580870087800000000000000000000"))
+                )
+            if data[1] == 0x5C:  # version, ASCII on the Candela
+                monitor().handle_frame(notification(0x40, b"\x43\x5d" + b"2.0.7" + bytes(11)))
 
     clients: list = []
 
@@ -183,6 +189,14 @@ async def test_candela_with_monitor_feedback(hass: HomeAssistant, monkeypatch, n
         assert state.attributes["brightness"] == round(70 * 255 / 100)
         assert state.attributes.get("assumed_state") is None
         assert not clients[0].subscribed
+        battery = hass.states.get("sensor.candela_battery")
+        assert battery.state == "88" and battery.attributes["unit_of_measurement"] == "%"
+        raw = hass.states.get("sensor.candela_battery_raw")
+        assert raw.state == "035808700878" and raw.attributes["value_a"] == 0x0870
+        from homeassistant.helpers import device_registry as dr
+
+        (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        assert device.sw_version == "2.0.7"
 
         # Someone turns the lamp off by hand: the lamp pushes its new state.
         monitor().handle_frame(

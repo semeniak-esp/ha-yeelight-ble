@@ -63,6 +63,7 @@ class YeelightBleLight(CoordinatorEntity[YeelightBleCoordinator], RestoreEntity,
             manufacturer="Yeelight",
             model=lamp.model.value,
             name=entry.title,
+            sw_version=lamp.version.firmware if lamp.version else None,
         )
         if lamp.model is Model.BEDSIDE:
             self._attr_supported_color_modes = {ColorMode.COLOR_TEMP, ColorMode.RGB}

@@ -43,6 +43,8 @@ STATE_RESPONSE_TIMEOUT = 3.0
 INTER_COMMAND_DELAY = 0.15
 STALE_STATE_GRACE = 2.0
 TRANSITION_QUIET_TIME = 3.0
+# Candela battery: read with a state poll at most this often (seconds).
+BATTERY_INTERVAL = 300
 IDLE_DISCONNECT_DELAY = 20.0
 
 
@@ -86,7 +88,9 @@ class YeelightBleLamp:
         self.feedback_seen = False
 
         self.state: p.LampState | None = None
-        self.version: p.VersionInfo | None = None
+        self.version: p.VersionInfo | p.TextVersion | None = None
+        self.battery: p.BatteryInfo | None = None
+        self._battery_read_at = 0.0
 
         self._client: BleakClientWithServiceCache | None = None
         self._lock = asyncio.Lock()
@@ -345,8 +349,14 @@ class YeelightBleLamp:
             if (state := p.parse_state(data, self.model)) is not None:
                 self._apply_reported_state(state)
         elif code == p.Resp.VERSION:
-            self.version = p.parse_version(data)
+            self.version = p.parse_version(data, self.model)
             _LOGGER.debug("%s: version %s", self.name, self.version)
+            self._fire_callbacks()
+        elif code == p.Resp.BATTERY:
+            if (battery := p.parse_battery(data)) is not None:
+                self.battery = battery
+                _LOGGER.debug("%s: battery %s", self.name, battery)
+                self._fire_callbacks()
 
     def _apply_reported_state(self, state: p.LampState) -> None:
         self._state_event.set()
@@ -386,7 +396,14 @@ class YeelightBleLamp:
             return self.state
         async with self._lock:
             self._state_event.clear()
-            await self._send([p.get_state()])
+            packets = [p.get_state()]
+            if self.model is p.Model.CANDELA:
+                if self.version is None:
+                    packets.append(p.get_version())
+                if time.monotonic() - self._battery_read_at > BATTERY_INTERVAL:
+                    self._battery_read_at = time.monotonic()
+                    packets.append(p.get_battery())
+            await self._send(packets)
             if self._notify_active or self.external_notify:
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(STATE_RESPONSE_TIMEOUT):

@@ -61,3 +61,15 @@ def test_candela_state_mode_byte():
     flow = p.parse_state(bytes.fromhex("434501460307080000000000000000000000"), p.Model.CANDELA)
     assert steady.brightness == 70 and not steady.flicker
     assert flow.flicker
+
+
+def test_candela_battery_and_version():
+    battery = p.parse_battery(bytes.fromhex("43a103640889081700000000000000000000"))
+    assert battery.percent == 100 and battery.status == 3
+    assert battery.raw_hex == "036408890817"
+    assert p.parse_battery(bytes.fromhex("43a103ff0889081700000000000000000000")) is None
+    assert p.get_battery()[:2].hex() == "43a0"
+    version = p.parse_version(b"\x43\x5d" + b"1.2.3" + bytes(11), p.Model.CANDELA)
+    assert version.firmware == "1.2.3"
+    binary = bytes.fromhex("435d02000100020003000400") + bytes(6)
+    assert p.parse_version(binary, p.Model.CANDELA) is None

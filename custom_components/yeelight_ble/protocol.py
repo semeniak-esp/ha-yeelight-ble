@@ -44,6 +44,7 @@ class Cmd(IntEnum):
     GET_VERSION = 0x5C
     GET_SERIAL = 0x5E
     PAIR = 0x67
+    GET_BATTERY = 0xA0  # Candela ("gingko") only
 
 
 class Resp(IntEnum):
@@ -55,6 +56,7 @@ class Resp(IntEnum):
     SERIAL = 0x5F
     TIME = 0x62
     PAIR = 0x63
+    BATTERY = 0xA1
 
 
 class PairStatus(IntEnum):
@@ -165,6 +167,10 @@ def get_serial() -> bytes:
     return _packet(Cmd.GET_SERIAL)
 
 
+def get_battery() -> bytes:
+    return _packet(Cmd.GET_BATTERY)
+
+
 # Candela built-in candle flicker. Taken from the official Yeelight app
 # ("Gingko" = Candela, flow mode) and verified on a real lamp. Any brightness
 # command returns the lamp to a steady light. Flow numbers 0 and 3 make the
@@ -244,8 +250,26 @@ def parse_pair(data: bytes | bytearray) -> int | None:
     return data[2]
 
 
-def parse_version(data: bytes | bytearray) -> VersionInfo | None:
-    if response_code(data) != Resp.VERSION or len(data) < 11:
+@dataclass
+class TextVersion:
+    """Candela: the version reply carries the firmware as ASCII text."""
+
+    firmware: str
+
+
+def parse_version(
+    data: bytes | bytearray, model: Model = Model.BEDSIDE
+) -> VersionInfo | TextVersion | None:
+    if response_code(data) != Resp.VERSION:
+        return None
+    if model is Model.CANDELA:
+        raw = bytes(data[2:]).split(b"\0", 1)[0]
+        # Format taken from the app, not yet seen on a lamp: accept only
+        # printable text, never show binary junk.
+        if not raw or not all(0x20 <= b < 0x7F for b in raw):
+            return None
+        return TextVersion(raw.decode("ascii").strip())
+    if len(data) < 11:
         return None
     return VersionInfo(
         running=data[2],
@@ -254,3 +278,30 @@ def parse_version(data: bytes | bytearray) -> VersionInfo | None:
         app2=int.from_bytes(data[7:9], "big"),
         beacon=int.from_bytes(data[9:11], "big"),
     )
+
+
+@dataclass
+class BatteryInfo:
+    """Candela battery reply: 43 a1 <status> <percent> <raw...>.
+
+    Byte 3 is the percentage (reads 100 on a full lamp). The meaning of the
+    status byte and of the two 16-bit values after it (voltage-like, they
+    jitter between readings) is not confirmed yet, so they are kept raw.
+    """
+
+    status: int
+    percent: int
+    raw: bytes
+
+    @property
+    def raw_hex(self) -> str:
+        return self.raw.hex()
+
+
+def parse_battery(data: bytes | bytearray) -> BatteryInfo | None:
+    if response_code(data) != Resp.BATTERY or len(data) < 8:
+        return None
+    percent = data[3]
+    if percent > 100:
+        return None
+    return BatteryInfo(status=data[2], percent=percent, raw=bytes(data[2:8]))
