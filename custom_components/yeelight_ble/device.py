@@ -126,8 +126,11 @@ class YeelightBleLamp:
 
     @property
     def battery_level(self) -> int | None:
-        """Candela charge level in %, from the median of the last readings."""
-        if not self._battery_values:
+        """Candela charge level in %, from the median of the last readings.
+
+        None while charging: value b then reads the charging voltage.
+        """
+        if not self._battery_values or self.battery is None or self.battery.charging is not False:
             return None
         values = sorted(self._battery_values)
         return p.candela_battery_level(values[len(values) // 2])
@@ -365,6 +368,8 @@ class YeelightBleLamp:
             self._fire_callbacks()
         elif code == p.Resp.BATTERY:
             if (battery := p.parse_battery(data)) is not None:
+                if self.battery is not None and self.battery.status != battery.status:
+                    self._battery_values.clear()  # charger plugged in or out
                 self.battery = battery
                 self._battery_values.append(battery.value_b)
                 _LOGGER.debug("%s: battery %s", self.name, battery)

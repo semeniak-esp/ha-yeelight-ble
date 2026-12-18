@@ -9,6 +9,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -26,12 +27,14 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data
     lamp = coordinator.lamp
+    # "Battery raw" (v0.4.x) was only there to decode the reply; drop it.
+    registry = er.async_get(hass)
+    if entity_id := registry.async_get_entity_id("sensor", DOMAIN, f"{lamp.address}_battery_raw"):
+        registry.async_remove(entity_id)
     # Only the Candela has a battery, and its reply can only be read with
     # state feedback.
     if lamp.model is Model.CANDELA and lamp.has_feedback:
-        async_add_entities(
-            [CandelaBatterySensor(coordinator, entry), CandelaBatteryRawSensor(coordinator, entry)]
-        )
+        async_add_entities([CandelaBatterySensor(coordinator, entry)])
 
 
 class _CandelaSensor(CoordinatorEntity[YeelightBleCoordinator], SensorEntity):
@@ -63,28 +66,14 @@ class CandelaBatterySensor(_CandelaSensor):
     def native_value(self) -> int | None:
         return self._lamp.battery_level
 
-
-class CandelaBatteryRawSensor(_CandelaSensor):
-    """Raw battery reply, kept until the status byte is understood."""
-
-    _key = "battery_raw"
-    _attr_name = "Battery raw"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    @property
-    def native_value(self) -> str | None:
-        battery = self._lamp.battery
-        return battery.raw_hex if battery else None
-
     @property
     def extra_state_attributes(self) -> dict[str, int] | None:
         battery = self._lamp.battery
         if battery is None:
             return None
-        raw = battery.raw
+        # The raw reply, in case the level curve needs adjusting.
         return {
-            "status": raw[0],
-            "percent": raw[1],
+            "status": battery.status,
             "value_a": battery.value_a,
             "value_b": battery.value_b,
         }

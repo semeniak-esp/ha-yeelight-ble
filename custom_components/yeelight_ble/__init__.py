@@ -29,7 +29,7 @@ from .protocol import Model, response_code
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.LIGHT, Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.LIGHT, Platform.SENSOR]
 
 type YeelightBleConfigEntry = ConfigEntry[YeelightBleCoordinator]
 

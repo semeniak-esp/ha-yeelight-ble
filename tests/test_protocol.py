@@ -68,6 +68,8 @@ def test_candela_battery_and_version():
     assert battery.percent == 100 and battery.status == 3
     assert battery.raw_hex == "036408890817"
     assert (battery.value_a, battery.value_b) == (0x0889, 0x0817)
+    assert battery.charging is False
+    assert p.parse_battery(bytes.fromhex("43a10264049e08d8000000000000000000")).charging is True
     assert p.candela_battery_level(0x0817) == 100  # just off the charger
     assert p.candela_battery_level(2013) == 27
     assert p.candela_battery_level(2002) == 24  # between 1991 (21) and 2013 (27)

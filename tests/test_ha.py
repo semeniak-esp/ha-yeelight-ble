@@ -191,8 +191,15 @@ async def test_candela_with_monitor_feedback(hass: HomeAssistant, monkeypatch, n
         assert not clients[0].subscribed
         battery = hass.states.get("sensor.candela_battery")
         assert battery.state == "62" and battery.attributes["unit_of_measurement"] == "%"
-        raw = hass.states.get("sensor.candela_battery_raw")
-        assert raw.state == "036408700802" and raw.attributes["value_a"] == 0x0870
+        assert battery.attributes["status"] == 3 and battery.attributes["value_b"] == 0x0802
+        assert hass.states.get("binary_sensor.candela_charging").state == "off"
+        # On the charger: status 02, value b is the charging voltage -> no level.
+        charging = bytes.fromhex("43a10264049e08d8" + "00" * 10)
+        monitor().handle_frame(notification(0x40, charging))
+        await hass.async_block_till_done()
+        assert hass.states.get("binary_sensor.candela_charging").state == "on"
+        assert hass.states.get("sensor.candela_battery").state == "unknown"
+        assert hass.states.get("sensor.candela_battery_raw") is None
         from homeassistant.helpers import device_registry as dr
 
         (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)

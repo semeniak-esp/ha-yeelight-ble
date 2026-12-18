@@ -280,6 +280,10 @@ def parse_version(
     )
 
 
+BATTERY_CHARGING = 0x02
+BATTERY_DISCHARGING = 0x03
+
+
 @dataclass
 class BatteryInfo:
     """Candela battery reply: 43 a1 <status> <percent> <value a> <value b>.
@@ -288,7 +292,8 @@ class BatteryInfo:
     read 100 until ~25 minutes before the lamp went off. The two 16-bit
     values after it fall with the charge (voltage-like); value b is the
     steadier one and is turned into a level by candela_battery_level().
-    The status byte stayed 03 while discharging; its meaning is unknown.
+    Status: 02 on the charger, 03 on battery. While charging, value b reads
+    the charging voltage, not the charge, so no level can be given then.
     """
 
     status: int
@@ -298,6 +303,10 @@ class BatteryInfo:
     @property
     def raw_hex(self) -> str:
         return self.raw.hex()
+
+    @property
+    def charging(self) -> bool | None:
+        return {BATTERY_CHARGING: True, BATTERY_DISCHARGING: False}.get(self.status)
 
     @property
     def value_a(self) -> int:
