@@ -1,10 +1,40 @@
-# Yeelight Bluetooth Lamp for Home Assistant
+<p align="center">
+  <img src="https://raw.githubusercontent.com/semeniak-esp/ha-yeelight-ble/main/custom_components/yeelight_ble/brand/icon@2x.png" alt="Yeelight Bluetooth Lamp icon" width="160">
+</p>
 
-Custom integration for the Bluetooth-only Yeelight lamps:
+<h1 align="center">Yeelight Bluetooth Lamp for Home Assistant</h1>
+
+<p align="center">
+  Local, cloud-free control of the Bluetooth-only Yeelight lamps:<br>
+  the <b>Candela</b> and the <b>Bedside lamp</b>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/semeniak-esp/ha-yeelight-ble/releases"><img src="https://img.shields.io/github/v/release/semeniak-esp/ha-yeelight-ble?style=flat-square" alt="Release"></a>
+  <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?style=flat-square" alt="HACS Custom"></a>
+  <img src="https://img.shields.io/badge/Home%20Assistant-2025.2%2B-41BDF5?style=flat-square&logo=homeassistant&logoColor=white" alt="Home Assistant 2025.2+">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/semeniak-esp/ha-yeelight-ble?style=flat-square" alt="License"></a>
+</p>
+
+<p align="center">
+  <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=semeniak-esp&repository=ha-yeelight-ble&category=integration"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open in HACS"></a>
+</p>
+
+## Features
+
+- 💡 **Light control**: on/off and brightness; colour temperature and RGB on the Bedside lamp.
+- 🔄 **Real state, live**: changes made on the lamp itself (rotate, tap) show up in HA within a fraction of a second (Candela: with a local Bluetooth adapter).
+- 🔋 **Battery and charging** sensors for the Candela, with a level worked out from the battery voltage, because the lamp's own percentage stays at 100 almost until it runs flat.
+- 🔗 **Stable connection**: works around the Candela firmware quirk that makes other integrations stall and reconnect all the time.
+- 🔍 **Auto-discovery** and guided pairing, with a re-pair prompt when needed.
+- 📡 Works with a local Bluetooth adapter or an **ESPHome Bluetooth proxy**.
+- 🏠 **Fully local**: no cloud, no Yeelight account.
+
+## Supported lamps
 
 | Lamp | BLE name | Control | State shown in HA |
 |---|---|---|---|
-| **Candela** (YLFW01YL) | `yeelight_ms` | on/off, brightness, battery level | read from the lamp, live, via the Bluetooth monitor; otherwise the last state set from HA (see below) |
+| **Candela** (YLFW01YL) | `yeelight_ms` | on/off, brightness; battery level and charging | read from the lamp, live, via the Bluetooth monitor; otherwise the last state set from HA (see below) |
 | **Bedside lamp** (MJCTD01YL) | `XMCTD_*` | on/off, brightness, white 1700–6500 K, RGB | read from the lamp, polled |
 
 Written from scratch. The protocol facts come from public sources and from tests on a real Candela.
@@ -41,7 +71,7 @@ Requirements: a Bluetooth adapter on the Home Assistant machine (ESPHome proxies
 2. Repository: `https://github.com/semeniak-esp/ha-yeelight-ble`, type: *Integration* → *Add*.
 3. Search for **Yeelight Bluetooth Lamp** in HACS, download it, and restart Home Assistant.
 
-[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=semeniak-esp&repository=ha-yeelight-ble&category=integration)
+Or use the *Open in HACS* button at the top of this page.
 
 **Manually**
 
