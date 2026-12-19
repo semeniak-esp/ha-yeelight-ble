@@ -47,6 +47,9 @@ TRANSITION_QUIET_TIME = 3.0
 # Candela battery: read with a state poll at most this often (seconds).
 BATTERY_INTERVAL = 300
 IDLE_DISCONNECT_DELAY = 20.0
+# Candela whose replies could not be read (remote proxy): how often a poll
+# connects again to check whether it is now reached through a local adapter.
+LINK_RECHECK_INTERVAL = 900.0
 
 
 class YeelightError(Exception):
@@ -99,6 +102,7 @@ class YeelightBleLamp:
         # whether any actually arrived on it.
         self._link_local = True
         self._replied_on_link = False
+        self._link_lost_at = 0.0
 
         self.state: p.LampState | None = None
         self.version: p.VersionInfo | p.TextVersion | None = None
@@ -156,6 +160,10 @@ class YeelightBleLamp:
         replies never arrived.
         """
         return not self.write_only or (self.external_notify and self._link_local)
+
+    def _mark_link_unreadable(self) -> None:
+        self._link_local = False
+        self._link_lost_at = time.monotonic()
 
     @property
     def _replies_expected(self) -> bool:
@@ -229,7 +237,10 @@ class YeelightBleLamp:
         self._notify_active = False
         self._replied_on_link = False
         if self.external_notify:
-            self._link_local = self.link_check() if self.link_check else True
+            if self.link_check is not None and not self.link_check():
+                self._mark_link_unreadable()
+            else:
+                self._link_local = True
             if not self._link_local:
                 _LOGGER.debug(
                     "%s: connected through a remote adapter or proxy; its replies "
@@ -325,7 +336,7 @@ class YeelightBleLamp:
                 "on this connection, so it is treated as write-only",
                 self.name,
             )
-            self._link_local = False
+            self._mark_link_unreadable()
             return
         # 01 (request) alone is fine: the Candela also sends it when already
         # paired, and then accepts commands.
@@ -466,9 +477,17 @@ class YeelightBleLamp:
         """Ask the lamp for its state. Returns the latest known state."""
         if not self.live_feedback:
             # Nothing to read back (no monitor, or the last connection went
-            # through a remote proxy). The next command's connection checks
-            # the link again.
-            return self.state
+            # through a remote proxy). Every command's connection checks the
+            # link again; without commands, a poll does so now and then.
+            recheck = (
+                self.external_notify
+                and not self.is_connected
+                and time.monotonic() - self._link_lost_at > LINK_RECHECK_INTERVAL
+            )
+            if not recheck:
+                return self.state
+            _LOGGER.debug("%s: checking whether its replies can be read again", self.name)
+            self._link_local = True
         if time.monotonic() - self._last_command < TRANSITION_QUIET_TIME:
             return self.state
         async with self._lock:
@@ -496,7 +515,7 @@ class YeelightBleLamp:
                             "so it is treated as write-only",
                             self.name,
                         )
-                        self._link_local = False
+                        self._mark_link_unreadable()
                         self._schedule_idle_disconnect()
                         return self.state
                     # Counted by the coordinator: unavailable after a few in a row.

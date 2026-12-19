@@ -318,3 +318,27 @@ async def test_unanswered_battery_request_is_repeated(connect):
     lamp.feed_notification(bytes.fromhex("43a103640870080200000000000000000000"))
     await lamp.update()  # answered: not asked for the next 5 minutes
     assert [w[:2].hex() for w in clients[0].writes].count("43a0") == 2
+
+
+async def test_link_is_rechecked_after_a_while(connect):
+    ref: list = []
+    local = False
+    # Through a proxy the monitor reads nothing: a silent lamp.
+    clients = connect(
+        lambda: SniffedCandela(ref, [p.PairStatus.REQUEST]) if local else SilentCandela(ref, [])
+    )
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    lamp.link_check = lambda: local
+    await lamp.update()  # through a proxy: write-only
+    assert not lamp.live_feedback
+    await lamp.disconnect()
+    await lamp.update()  # too soon: no new connection
+    assert len(clients) == 1
+    local = True  # the lamp is now reached through the local adapter
+    lamp._link_lost_at -= dev.LINK_RECHECK_INTERVAL + 1
+    state = await lamp.update()
+    assert len(clients) == 2 and lamp.live_feedback
+    assert state.is_on and state.brightness == 20
+    lamp._cancel_idle_timer()

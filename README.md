@@ -101,7 +101,7 @@ The lamp remembers which Bluetooth adapter it is paired with. If you later reach
 *Settings → Devices & services → Yeelight Bluetooth Lamp → Configure*
 
 - **Read the Candela's state (Bluetooth monitor)** (Candela only): see [How the Candela is handled](#how-the-candela-is-handled). Default: on; falls back to write-only by itself if the monitor cannot be opened.
-- **Keep the Bluetooth connection open**: faster response, and on the Candela needed to see changes made on the lamp itself. It permanently uses one connection slot of an ESPHome proxy (they have about 3). When off, the connection closes 20 s after the last command. Default: on, except a Candela without state feedback. A Candela whose connection goes through a proxy (its replies cannot be read there) is not kept connected or polled, whatever this option says.
+- **Keep the Bluetooth connection open**: faster response, and on the Candela needed to see changes made on the lamp itself. It permanently uses one connection slot of an ESPHome proxy (they have about 3). When off, the connection closes 20 s after the last command. Default: on, except a Candela without state feedback. A Candela whose connection goes through a proxy (its replies cannot be read there) is not kept connected or polled, whatever this option says; the next command, or a check every 15 minutes, notices when it is reached through the local adapter again.
 - **State poll interval**: how often to ask the lamp for its state, 0 = never. Default 60 s (Candela without state feedback: 0).
 
 ## Test utility

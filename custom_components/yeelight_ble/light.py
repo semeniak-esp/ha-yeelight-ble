@@ -105,7 +105,9 @@ class YeelightBleLight(CoordinatorEntity[YeelightBleCoordinator], RestoreEntity,
     def assumed_state(self) -> bool:
         # Without replies HA cannot know the state; it then shows separate
         # on/off buttons instead of a toggle.
-        return self._lamp.write_only and not self._lamp.feedback_seen
+        # Also when replies stopped, e.g. the lamp is now reached through a proxy.
+        lamp = self._lamp
+        return lamp.write_only and (not lamp.feedback_seen or not lamp.live_feedback)
 
     @property
     def is_on(self) -> bool | None:

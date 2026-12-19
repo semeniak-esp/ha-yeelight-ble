@@ -212,5 +212,13 @@ async def test_candela_with_monitor_feedback(hass: HomeAssistant, monkeypatch, n
         await hass.async_block_till_done()
         assert hass.states.get("light.candela").state == "off"
 
+        # Replies stop (e.g. now reached through a proxy): HA shows on/off
+        # buttons again instead of a toggle.
+        lamp = entry.runtime_data.lamp
+        lamp._mark_link_unreadable()
+        lamp._fire_callbacks()
+        await hass.async_block_till_done()
+        assert hass.states.get("light.candela").attributes.get("assumed_state") is True
+
         assert await hass.config_entries.async_unload(entry.entry_id)
         assert "hci_monitor" not in hass.data.get(D, {})  # stopped with the last lamp
