@@ -95,8 +95,10 @@ class YeelightBleLamp:
         # to this lamp, i.e. the current connection runs through a local
         # adapter. A connection through an ESPHome proxy is invisible to it.
         self.link_check: Callable[[], bool] | None = None
-        # Whether replies can reach us on the current connection.
+        # Whether replies can reach us on the current connection, and
+        # whether any actually arrived on it.
         self._link_local = True
+        self._replied_on_link = False
 
         self.state: p.LampState | None = None
         self.version: p.VersionInfo | p.TextVersion | None = None
@@ -144,6 +146,16 @@ class YeelightBleLamp:
             return None
         values = sorted(self._battery_values)
         return p.candela_battery_level(values[len(values) // 2])
+
+    @property
+    def live_feedback(self) -> bool:
+        """True when the lamp's state is read back on its current connection.
+
+        Unlike has_feedback (what the setup allows), this is False for a
+        Candela whose last connection went through a remote proxy, or whose
+        replies never arrived.
+        """
+        return not self.write_only or (self.external_notify and self._link_local)
 
     @property
     def _replies_expected(self) -> bool:
@@ -215,6 +227,7 @@ class YeelightBleLamp:
 
         self._client = client
         self._notify_active = False
+        self._replied_on_link = False
         if self.external_notify:
             self._link_local = self.link_check() if self.link_check else True
             if not self._link_local:
@@ -354,7 +367,9 @@ class YeelightBleLamp:
             self._idle_timer = None
 
     def _schedule_idle_disconnect(self) -> None:
-        if self.keep_connected:
+        # A connection whose replies cannot be read (remote proxy) gains
+        # nothing from staying open, and would hold one of the proxy's slots.
+        if self.keep_connected and not (self.external_notify and not self._link_local):
             return
         self._cancel_idle_timer()
         loop = asyncio.get_running_loop()
@@ -395,6 +410,7 @@ class YeelightBleLamp:
 
     def _on_notify(self, _sender: object, data: bytearray) -> None:
         _LOGGER.debug("%s: <- %s", self.name, data.hex())
+        self._replied_on_link = True
         code = p.response_code(data)
         if code == p.Resp.PAIR:
             self._pair_status = p.parse_pair(data)
@@ -408,6 +424,7 @@ class YeelightBleLamp:
             self._fire_callbacks()
         elif code == p.Resp.BATTERY:
             if (battery := p.parse_battery(data)) is not None:
+                self._battery_read_at = time.monotonic()
                 if self.battery is not None and self.battery.status != battery.status:
                     self._battery_values.clear()  # charger plugged in or out
                 self.battery = battery
@@ -447,7 +464,10 @@ class YeelightBleLamp:
 
     async def update(self) -> p.LampState | None:
         """Ask the lamp for its state. Returns the latest known state."""
-        if not self.has_feedback:
+        if not self.live_feedback:
+            # Nothing to read back (no monitor, or the last connection went
+            # through a remote proxy). The next command's connection checks
+            # the link again.
             return self.state
         if time.monotonic() - self._last_command < TRANSITION_QUIET_TIME:
             return self.state
@@ -457,8 +477,9 @@ class YeelightBleLamp:
             if self.model is p.Model.CANDELA:
                 if self.version is None:
                     packets.append(p.get_version())
+                # The time is set when the answer arrives, so a lost request
+                # is repeated with the next poll.
                 if time.monotonic() - self._battery_read_at > BATTERY_INTERVAL:
-                    self._battery_read_at = time.monotonic()
                     packets.append(p.get_battery())
             await self._send(packets)
             self._schedule_idle_disconnect()
@@ -467,6 +488,17 @@ class YeelightBleLamp:
                     async with asyncio.timeout(STATE_RESPONSE_TIMEOUT):
                         await self._state_event.wait()
                 except TimeoutError as err:
+                    if self.external_notify and not self._notify_active and not self._replied_on_link:
+                        # Not a single reply on this connection: the monitor
+                        # cannot read this lamp. Write-only instead of failing.
+                        _LOGGER.warning(
+                            "%s: no reply on this connection; its state cannot be read, "
+                            "so it is treated as write-only",
+                            self.name,
+                        )
+                        self._link_local = False
+                        self._schedule_idle_disconnect()
+                        return self.state
                     # Counted by the coordinator: unavailable after a few in a row.
                     raise NoResponseError(f"{self.name} did not answer the state request") from err
         return self.state

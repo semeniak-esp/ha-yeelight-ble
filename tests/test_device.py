@@ -265,9 +265,18 @@ async def test_connection_through_proxy_is_write_only(connect):
     ref.append(lamp)
     lamp.external_notify = True
     lamp.link_check = lambda: False
+    lamp.keep_connected = True
     assert await lamp.update() is None  # no error, no waiting for replies
+    assert not lamp.live_feedback
+    # Staying connected would only hold a proxy slot: closed when idle.
+    assert lamp._idle_timer is not None
+    lamp._cancel_idle_timer()
+    writes = len(clients[0].writes)
+    await lamp.update()  # no more polling through the proxy
+    assert len(clients[0].writes) == writes
     await lamp.set_state(on=True, brightness=30)
     assert [w[:3].hex() for w in clients[0].writes][-2:] == ["434001", "43421e"]
+    lamp._cancel_idle_timer()  # no proxy slot kept: idle timer pending
 
 
 async def test_no_pairing_answer_falls_back_to_write_only(connect):
@@ -279,3 +288,33 @@ async def test_no_pairing_answer_falls_back_to_write_only(connect):
     lamp.link_check = lambda: True
     await lamp.pair(timeout=0.3)  # no answer at all: not an error
     assert await lamp.update() is None  # and no state request errors either
+    lamp._cancel_idle_timer()  # no proxy slot kept: idle timer pending
+
+
+async def test_local_link_without_any_reply_does_not_fail_setup(connect):
+    # The monitor sees the link, but no reply ever arrives (e.g. the setup
+    # lamp object is new, so the pairing fallback is not remembered).
+    ref: list = []
+    connect(lambda: SilentCandela(ref, []))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    lamp.link_check = lambda: True
+    assert await lamp.update() is None  # write-only instead of NoResponseError
+    assert not lamp.live_feedback
+    lamp._cancel_idle_timer()  # no proxy slot kept: idle timer pending
+
+
+async def test_unanswered_battery_request_is_repeated(connect):
+    ref: list = []
+    clients = connect(lambda: SniffedCandela(ref, [p.PairStatus.REQUEST]))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    lamp.link_check = lambda: True
+    await lamp.update()
+    await lamp.update()  # the lamp never answered: asked again
+    assert [w[:2].hex() for w in clients[0].writes].count("43a0") == 2
+    lamp.feed_notification(bytes.fromhex("43a103640870080200000000000000000000"))
+    await lamp.update()  # answered: not asked for the next 5 minutes
+    assert [w[:2].hex() for w in clients[0].writes].count("43a0") == 2
