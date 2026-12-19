@@ -125,11 +125,13 @@ def async_monitor_attach(hass: HomeAssistant, lamp: YeelightBleLamp) -> Callable
 
     remove = monitor.add_listener(lamp.address, _on_notification)
     lamp.external_notify = True
+    lamp.link_check = lambda: monitor.sees(lamp.address)
 
     @callback
     def _detach() -> None:
         remove()
         lamp.external_notify = False
+        lamp.link_check = None
         if not monitor.has_listeners:
             monitor.stop()
             data.pop(MONITOR_KEY, None)

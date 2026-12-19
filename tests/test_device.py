@@ -31,6 +31,7 @@ class FakeClient:
         self.handler = handler
 
     async def write_gatt_char(self, _uuid, data, *args, **kwargs):
+        await asyncio.sleep(0)  # a real write lets other tasks run
         if self.fail_next_write:
             self.fail_next_write = False
             raise BleakError("link lost")
@@ -130,26 +131,58 @@ async def test_stale_state_after_command_is_ignored(connect):
     assert lamp.state.is_on is False
 
 
-async def test_candela_flicker_start_and_stop(connect):
+async def test_plain_turn_on_always_sends_power(connect):
+    # The lamp may have been switched off by hand without HA seeing it.
     clients = connect(lambda: FakeClient(hang_subscribe=True))
     lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
-    await lamp.set_state(on=True, flicker=True)
-    assert [w[:5].hex() for w in clients[0].writes][-2:] == ["4340010000", "434a020101"]
-    assert lamp.state.flicker
-    # Stopping = a brightness write at the current level.
-    await lamp.set_state(on=True, flicker=False)
-    assert clients[0].writes[-1][:3].hex() == "434264"
-    assert not lamp.state.flicker
-    # Brightness change while flickering ends the effect (lamp behaviour).
-    await lamp.set_state(on=True, flicker=True)
-    await lamp.set_state(on=True, brightness=20)
-    assert not lamp.state.flicker
-    # Brightness + effect together: brightness first, then flicker.
-    await lamp.set_state(on=True, brightness=40, flicker=True)
-    assert [w[:3].hex() for w in clients[0].writes[-2:]] == ["434228", "434a02"]
-    assert lamp.state.flicker and lamp.state.brightness == 40
-    await lamp.set_state(on=False)
-    assert not lamp.state.flicker
+    await lamp.set_state(on=True)
+    count = len(clients[0].writes)
+    await lamp.set_state(on=True)
+    assert [w[:3].hex() for w in clients[0].writes[count:]] == ["434001"]
+    # Write-only: state not trusted, so a brightness change also sends power.
+    count = len(clients[0].writes)
+    await lamp.set_state(on=True, brightness=40)
+    assert [w[:3].hex() for w in clients[0].writes[count:]] == ["434001", "434228"]
+
+
+async def test_brightness_on_live_lamp_skips_power(connect):
+    clients = connect(lambda: FakeClient(pair_reply=[p.PairStatus.SUCCESS]))
+    lamp = dev.YeelightBleLamp(ble("XMCTD_1"), p.Model.BEDSIDE)
+    await lamp.set_state(on=True)
+    count = len(clients[0].writes)
+    await lamp.set_state(on=True, brightness=40)
+    assert [w[:3].hex() for w in clients[0].writes[count:]] == ["434228"]
+
+
+async def test_quick_commands_build_on_each_other(connect):
+    clients = connect(lambda: FakeClient(pair_reply=[p.PairStatus.SUCCESS]))
+    lamp = dev.YeelightBleLamp(ble("XMCTD_1"), p.Model.BEDSIDE)
+    await lamp.set_state(on=True, brightness=80)
+    await asyncio.gather(
+        lamp.set_state(on=True, brightness=30),
+        lamp.set_state(on=True, rgb=(255, 0, 0)),
+    )
+    colour = clients[0].writes[-1]
+    assert colour[1] == p.Cmd.COLOR and colour[6] == 30  # keeps the new brightness
+    assert lamp.state.brightness == 30 and lamp.state.rgb == (255, 0, 0)
+
+
+async def test_disconnect_between_packets_reconnects(connect):
+    ref: list = []
+
+    class DropsAfterFirstWrite(FakeClient):
+        async def write_gatt_char(self, uuid, data, *args, **kwargs):
+            await super().write_gatt_char(uuid, data, *args, **kwargs)
+            if len(clients) == 1 and data[1] == p.Cmd.POWER:
+                self.is_connected = False
+                ref[0]._on_disconnect(self)  # clears the lamp's client mid-send
+
+    clients = connect(lambda: DropsAfterFirstWrite(hang_subscribe=True))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    await lamp.set_state(on=True, brightness=30)
+    assert len(clients) == 2
+    assert [w[:3].hex() for w in clients[1].writes] == ["436702", "434001", "43421e"]
 
 
 class SniffedCandela(FakeClient):
@@ -200,3 +233,49 @@ async def test_candela_sniffed_pairing_refused(connect):
     lamp.external_notify = True
     with pytest.raises(dev.PairingFailedError):
         await lamp.pair(timeout=2)
+
+
+class SilentCandela(SniffedCandela):
+    """Answers pairing (if asked to) but never the state request."""
+
+    async def write_gatt_char(self, _uuid, data, *args, **kwargs):
+        if data[1] == p.Cmd.GET_STATE:
+            self.writes.append(bytes(data))
+            return
+        await super().write_gatt_char(_uuid, data, *args, **kwargs)
+
+
+async def test_unanswered_state_request_is_an_error(connect):
+    ref: list = []
+    connect(lambda: SilentCandela(ref, [p.PairStatus.REQUEST]))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    lamp.link_check = lambda: True
+    # The coordinator counts these and marks the lamp unavailable after a few.
+    with pytest.raises(dev.NoResponseError):
+        await lamp.update()
+
+
+async def test_connection_through_proxy_is_write_only(connect):
+    # Monitor running, but the link goes through a remote proxy it cannot see.
+    ref: list = []
+    clients = connect(lambda: SilentCandela(ref, []))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    lamp.link_check = lambda: False
+    assert await lamp.update() is None  # no error, no waiting for replies
+    await lamp.set_state(on=True, brightness=30)
+    assert [w[:3].hex() for w in clients[0].writes][-2:] == ["434001", "43421e"]
+
+
+async def test_no_pairing_answer_falls_back_to_write_only(connect):
+    ref: list = []
+    connect(lambda: SilentCandela(ref, []))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    lamp.link_check = lambda: True
+    await lamp.pair(timeout=0.3)  # no answer at all: not an error
+    assert await lamp.update() is None  # and no state request errors either

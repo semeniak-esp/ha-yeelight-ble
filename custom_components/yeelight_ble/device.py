@@ -65,6 +65,10 @@ class CannotConnectError(YeelightError):
     """Bluetooth connection could not be established or was lost."""
 
 
+class NoResponseError(YeelightError):
+    """The lamp took the command but its reply never arrived."""
+
+
 class YeelightBleLamp:
     """A Yeelight Bluetooth lamp (Bedside or Candela)."""
 
@@ -87,6 +91,12 @@ class YeelightBleLamp:
         # True once a reply actually arrived (e.g. not via a remote proxy,
         # which the local monitor cannot see).
         self.feedback_seen = False
+        # Set with external_notify: True if the monitor sees a Bluetooth link
+        # to this lamp, i.e. the current connection runs through a local
+        # adapter. A connection through an ESPHome proxy is invisible to it.
+        self.link_check: Callable[[], bool] | None = None
+        # Whether replies can reach us on the current connection.
+        self._link_local = True
 
         self.state: p.LampState | None = None
         self.version: p.VersionInfo | p.TextVersion | None = None
@@ -135,9 +145,15 @@ class YeelightBleLamp:
         values = sorted(self._battery_values)
         return p.candela_battery_level(values[len(values) // 2])
 
+    @property
+    def _replies_expected(self) -> bool:
+        """True when replies can arrive on the current connection."""
+        return self._notify_active or (self.external_notify and self._link_local)
+
     def feed_notification(self, data: bytes) -> None:
         """Handle a reply received outside the GATT client (HCI monitor)."""
         self.feedback_seen = True
+        self._link_local = True
         self._on_notify(None, bytearray(data))
 
     @property
@@ -199,6 +215,14 @@ class YeelightBleLamp:
 
         self._client = client
         self._notify_active = False
+        if self.external_notify:
+            self._link_local = self.link_check() if self.link_check else True
+            if not self._link_local:
+                _LOGGER.debug(
+                    "%s: connected through a remote adapter or proxy; its replies "
+                    "cannot be read, write-only on this connection",
+                    self.name,
+                )
         try:
             await self._handshake(interactive_pair_timeout)
         except YeelightError:
@@ -209,7 +233,8 @@ class YeelightBleLamp:
             raise CannotConnectError(f"Handshake with {self.name} failed: {err}") from err
 
     async def _start_notify(self) -> None:
-        assert self._client is not None
+        if self._client is None:
+            raise BleakError("Not connected")
         if self._notify_active:
             return
         try:
@@ -220,7 +245,6 @@ class YeelightBleLamp:
         self._notify_active = True
 
     async def _handshake(self, interactive_pair_timeout: float) -> None:
-        assert self._client is not None
         if self.write_only:
             await self._handshake_write_only(interactive_pair_timeout)
             return
@@ -273,13 +297,25 @@ class YeelightBleLamp:
         if interactive_pair_timeout <= 0:
             await asyncio.sleep(0.3)
             return
-        if not self.has_feedback:
+        if not self._replies_expected:
             # No way to know: give the user time to press the button.
             await asyncio.sleep(interactive_pair_timeout)
             return
         status = await self._wait_pair(interactive_pair_timeout, skip=p.PairStatus.REQUEST)
         if status in (p.PairStatus.FAILED, p.PairStatus.UNKNOWN, p.PairStatus.DISCONNECTING):
             raise PairingFailedError(f"{self.name} refused pairing (status {status:#x})")
+        if status is None:
+            # Not even the "press the button" answer: replies do not reach us
+            # on this connection. Commands still work.
+            _LOGGER.warning(
+                "%s: no answer to the pairing request; its replies cannot be read "
+                "on this connection, so it is treated as write-only",
+                self.name,
+            )
+            self._link_local = False
+            return
+        # 01 (request) alone is fine: the Candela also sends it when already
+        # paired, and then accepts commands.
         _LOGGER.debug("%s: pairing answer %s", self.name, status)
 
     async def _wait_pair(self, timeout: float, skip: int | None = None) -> int | None:
@@ -330,10 +366,14 @@ class YeelightBleLamp:
     # ------------------------------------------------------------ low level io
 
     async def _write(self, packet: bytes) -> None:
-        assert self._client is not None
+        client = self._client
+        if client is None:
+            # The lamp dropped the link (e.g. between two packets); _send
+            # reconnects and retries on BleakError.
+            raise BleakError("Not connected")
         _LOGGER.debug("%s: -> %s", self.name, packet.hex())
         async with asyncio.timeout(COMMAND_TIMEOUT):
-            await self._client.write_gatt_char(p.CONTROL_CHAR_UUID, packet)
+            await client.write_gatt_char(p.CONTROL_CHAR_UUID, packet)
 
     async def _send(self, packets: list[bytes]) -> None:
         """Connect if needed and write packets, retrying once after reconnect."""
@@ -399,7 +439,7 @@ class YeelightBleLamp:
         async with self._lock:
             await self._disconnect()
             await self._connect(interactive_pair_timeout=timeout)
-            if self.has_feedback:
+            if self._replies_expected:
                 with contextlib.suppress(BleakError, TimeoutError):
                     await self._write(p.get_state())
                     await asyncio.sleep(0.5)
@@ -421,11 +461,14 @@ class YeelightBleLamp:
                     self._battery_read_at = time.monotonic()
                     packets.append(p.get_battery())
             await self._send(packets)
-            if self._notify_active or self.external_notify:
-                with contextlib.suppress(TimeoutError):
+            self._schedule_idle_disconnect()
+            if self._replies_expected:
+                try:
                     async with asyncio.timeout(STATE_RESPONSE_TIMEOUT):
                         await self._state_event.wait()
-            self._schedule_idle_disconnect()
+                except TimeoutError as err:
+                    # Counted by the coordinator: unavailable after a few in a row.
+                    raise NoResponseError(f"{self.name} did not answer the state request") from err
         return self.state
 
     async def set_state(
@@ -435,61 +478,52 @@ class YeelightBleLamp:
         brightness: int | None = None,
         kelvin: int | None = None,
         rgb: tuple[int, int, int] | None = None,
-        flicker: bool | None = None,
     ) -> None:
-        """Change power, brightness (1-100), white temperature, colour or effect.
-
-        `flicker`: True starts the Candela's candle effect, False stops it,
-        None leaves it as it is. Any brightness change also stops it (lamp
-        behaviour).
-        """
-        current = self.state
-        was_flickering = bool(current and current.flicker and current.is_on)
-        packets: list[bytes] = []
-        if not on:
-            packets.append(p.power(False))
-        else:
-            if current is None or not current.is_on:
-                packets.append(p.power(True))
-            level = brightness or (current.brightness if current else None) or 100
-            if self.model is p.Model.BEDSIDE and kelvin is not None:
-                packets.append(p.temperature(kelvin, level))
-            elif self.model is p.Model.BEDSIDE and rgb is not None:
-                packets.append(p.color(*rgb, level))
-            elif brightness is not None or (flicker is False and was_flickering):
-                # Also the way to stop the flicker: a brightness write.
-                packets.append(p.brightness(level))
-            if flicker and self.model is p.Model.CANDELA:
-                packets.append(p.candela_flicker())
-
+        """Change power, brightness (1-100), white temperature or colour."""
+        # State is read, sent and updated under one lock, so quick successive
+        # commands build on each other instead of on the same old state.
         async with self._lock:
+            current = self.state
+            packets: list[bytes] = []
+            if not on:
+                packets.append(p.power(False))
+            else:
+                # Skip the power packet only for a pure brightness/colour change
+                # on a lamp whose state is known to be live; otherwise the lamp
+                # may have been switched off without us seeing it.
+                trusted = self._replies_expected and self.is_connected
+                plain_on = brightness is None and kelvin is None and rgb is None
+                if current is None or not current.is_on or plain_on or not trusted:
+                    packets.append(p.power(True))
+                level = brightness or (current.brightness if current else None) or 100
+                if self.model is p.Model.BEDSIDE and kelvin is not None:
+                    packets.append(p.temperature(kelvin, level))
+                elif self.model is p.Model.BEDSIDE and rgb is not None:
+                    packets.append(p.color(*rgb, level))
+                elif brightness is not None:
+                    packets.append(p.brightness(level))
+
             self._expected_power = on
             self._last_command = time.monotonic()
             await self._send(packets)
             self._last_command = time.monotonic()
             self._schedule_idle_disconnect()
 
-        # Optimistic update: the lamp does not confirm brightness/colour writes.
-        new = p.LampState(
-            is_on=on,
-            brightness=current.brightness if current else 100,
-            mode=current.mode if current else None,
-            rgb=current.rgb if current else None,
-            kelvin=current.kelvin if current else None,
-            flicker=was_flickering,
-        )
-        if on:
-            if brightness is not None:
-                new.brightness = brightness
-            if kelvin is not None:
-                new.kelvin, new.mode = kelvin, p.Mode.WHITE
-            elif rgb is not None:
-                new.rgb, new.mode = rgb, p.Mode.COLOR
-            if brightness is not None or kelvin is not None or rgb is not None or flicker is False:
-                new.flicker = False
-            if flicker and self.model is p.Model.CANDELA:
-                new.flicker = True
-        else:
-            new.flicker = False
-        self.state = new
-        self._fire_callbacks()
+            # Optimistic update: the lamp does not confirm brightness/colour writes.
+            new = p.LampState(
+                is_on=on,
+                brightness=current.brightness if current else 100,
+                mode=current.mode if current else None,
+                rgb=current.rgb if current else None,
+                kelvin=current.kelvin if current else None,
+                flicker=bool(current and current.flicker and on and brightness is None),
+            )
+            if on:
+                if brightness is not None:
+                    new.brightness = brightness
+                if kelvin is not None:
+                    new.kelvin, new.mode = kelvin, p.Mode.WHITE
+                elif rgb is not None:
+                    new.rgb, new.mode = rgb, p.Mode.COLOR
+            self.state = new
+            self._fire_callbacks()

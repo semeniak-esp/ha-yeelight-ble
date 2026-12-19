@@ -21,6 +21,8 @@ from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
 
 from .const import (
+    CANDELA_FEEDBACK_KEEP_CONNECTED,
+    CANDELA_FEEDBACK_POLL_INTERVAL,
     CANDELA_PAIR_WAIT,
     CONF_KEEP_CONNECTED,
     CONF_MODEL,
@@ -225,7 +227,8 @@ class YeelightBleOptionsFlow(OptionsFlow):
         keep_default = DEFAULT_KEEP_CONNECTED[model]
         poll_default = DEFAULT_POLL_INTERVAL[model]
         if model is Model.CANDELA and feedback:
-            keep_default, poll_default = True, 60
+            keep_default = CANDELA_FEEDBACK_KEEP_CONNECTED
+            poll_default = CANDELA_FEEDBACK_POLL_INTERVAL
         schema: dict[Any, Any] = {}
         if model is Model.CANDELA:
             schema[vol.Required(CONF_SNIFF, default=options.get(CONF_SNIFF, True))] = bool

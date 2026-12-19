@@ -123,6 +123,10 @@ class HciMonitor:
 
         return _remove
 
+    def sees(self, address: str) -> bool:
+        """True if a Bluetooth link to `address` exists on a local adapter."""
+        return address.upper() in self._connections.values()
+
     @property
     def has_listeners(self) -> bool:
         return bool(self._listeners)
