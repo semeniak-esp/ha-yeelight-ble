@@ -62,6 +62,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: YeelightBleConfigEntry) 
         hass, entry, lamp, entry.options.get(CONF_POLL_INTERVAL, poll_default)
     )
 
+    out_of_range = False
+
     @callback
     def _async_update_ble(
         service_info: bluetooth.BluetoothServiceInfoBleak,
@@ -69,6 +71,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: YeelightBleConfigEntry) 
     ) -> None:
         # Follow the lamp when it is heard by a different adapter or proxy.
         lamp.set_ble_device(service_info.device)
+        nonlocal out_of_range
+        if out_of_range:
+            out_of_range = False
+            coordinator.async_update_listeners()
+
+    @callback
+    def _async_unavailable(service_info: bluetooth.BluetoothServiceInfoBleak) -> None:
+        # Without state feedback this is the only sign that the lamp is gone.
+        nonlocal out_of_range
+        out_of_range = True
+        coordinator.async_update_listeners()
 
     entry.async_on_unload(
         bluetooth.async_register_callback(
@@ -79,9 +92,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: YeelightBleConfigEntry) 
         )
     )
 
+    entry.async_on_unload(
+        bluetooth.async_track_unavailable(hass, _async_unavailable, address, connectable=True)
+    )
+
     # Unreachable -> ConfigEntryNotReady (HA retries with backoff).
     # Needs pairing -> ConfigEntryAuthFailed (HA starts the re-pair flow).
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except Exception:
+        # The next attempt uses a new lamp object. A connection left open here
+        # would block it: the lamp accepts only one.
+        await lamp.disconnect()
+        raise
 
     entry.runtime_data = coordinator
 
@@ -108,15 +131,15 @@ def async_monitor_attach(hass: HomeAssistant, lamp: YeelightBleLamp) -> Callable
     monitor: HciMonitor | None = data.get(MONITOR_KEY)
     if monitor is None:
         monitor = HciMonitor()
-        if not monitor.start(hass.loop):
-            _LOGGER.warning(
-                "Cannot open the Bluetooth monitor socket (needs the NET_RAW "
-                "capability); %s stays write-only without state feedback",
-                lamp.name,
-            )
-            return None
-        data[MONITOR_KEY] = monitor
-        _LOGGER.debug("Bluetooth HCI monitor started")
+    # An existing monitor may have stopped after a read error: start it again.
+    if not monitor.running and not monitor.start(hass.loop):
+        _LOGGER.warning(
+            "Cannot open the Bluetooth monitor socket (needs the NET_RAW "
+            "capability); %s stays write-only without state feedback",
+            lamp.name,
+        )
+        return None
+    data[MONITOR_KEY] = monitor
 
     @callback
     def _on_notification(_address: str, _handle: int, value: bytes) -> None:
@@ -125,7 +148,15 @@ def async_monitor_attach(hass: HomeAssistant, lamp: YeelightBleLamp) -> Callable
 
     remove = monitor.add_listener(lamp.address, _on_notification)
     lamp.external_notify = True
-    lamp.link_check = lambda: monitor.sees(lamp.address)
+
+    def _link_check() -> bool:
+        if not monitor.running:
+            # Stopped after a read error. It missed this connection being
+            # made, but will see the next one.
+            monitor.start(hass.loop)
+        return monitor.sees(lamp.address)
+
+    lamp.link_check = _link_check
 
     @callback
     def _detach() -> None:

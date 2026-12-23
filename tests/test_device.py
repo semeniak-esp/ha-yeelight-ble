@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
@@ -342,3 +343,52 @@ async def test_link_is_rechecked_after_a_while(connect):
     assert len(clients) == 2 and lamp.live_feedback
     assert state.is_on and state.brightness == 20
     lamp._cancel_idle_timer()
+
+
+async def test_silent_connection_is_replaced(connect):
+    # Connected but not answering: the next poll must not reuse that link.
+    ref: list = []
+    clients = connect(lambda: SilentCandela(ref, [p.PairStatus.REQUEST]))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    lamp.link_check = lambda: True
+    for count in (1, 2):
+        with pytest.raises(dev.NoResponseError):
+            await lamp.update()
+        assert len(clients) == count and not clients[-1].is_connected
+
+
+async def test_battery_is_read_right_after_boot(connect, monkeypatch):
+    ref: list = []
+    clients = connect(lambda: SniffedCandela(ref, [p.PairStatus.REQUEST]))
+    real, start = time.monotonic, time.monotonic()
+    monkeypatch.setattr(dev.time, "monotonic", lambda: real() - start + 60)  # up for 1 min
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    await lamp.update()
+    assert any(w[1] == p.Cmd.GET_BATTERY for w in clients[0].writes)
+
+
+async def test_failed_link_recheck_waits_for_the_next_interval(connect, monkeypatch):
+    ref: list = []
+    connect(lambda: SilentCandela(ref, []))
+    lamp = dev.YeelightBleLamp(ble("yeelight_ms"), p.Model.CANDELA)
+    ref.append(lamp)
+    lamp.external_notify = True
+    lamp.link_check = lambda: False
+    await lamp.update()
+    await lamp.disconnect()
+    attempts = []
+
+    async def unreachable(*_a, **_k):
+        attempts.append(1)
+        raise BleakError("out of range")
+
+    monkeypatch.setattr(dev, "establish_connection", unreachable)
+    lamp._link_lost_at -= dev.LINK_RECHECK_INTERVAL + 1
+    with pytest.raises(dev.CannotConnectError):
+        await lamp.update()
+    await lamp.update()
+    assert len(attempts) == 1 and not lamp.live_feedback

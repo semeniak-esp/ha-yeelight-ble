@@ -107,7 +107,8 @@ class YeelightBleLamp:
         self.state: p.LampState | None = None
         self.version: p.VersionInfo | p.TextVersion | None = None
         self.battery: p.BatteryInfo | None = None
-        self._battery_read_at = 0.0
+        # -inf = never. Not 0: monotonic() starts near 0 when the machine boots.
+        self._battery_read_at = float("-inf")
         # Last few battery values b: single readings sometimes dip.
         self._battery_values: deque[int] = deque(maxlen=3)
 
@@ -121,7 +122,7 @@ class YeelightBleLamp:
         self._pair_event = asyncio.Event()
         self._state_event = asyncio.Event()
 
-        self._last_command = 0.0
+        self._last_command = float("-inf")
         self._expected_power: bool | None = None
         self._idle_timer: asyncio.TimerHandle | None = None
 
@@ -162,8 +163,12 @@ class YeelightBleLamp:
         return not self.write_only or (self.external_notify and self._link_local)
 
     def _mark_link_unreadable(self) -> None:
-        self._link_local = False
+        was_local, self._link_local = self._link_local, False
         self._link_lost_at = time.monotonic()
+        if was_local:
+            # Availability and assumed state depend on this, and the lamp
+            # state itself may be unchanged: tell the listeners.
+            self._fire_callbacks()
 
     @property
     def _replies_expected(self) -> bool:
@@ -213,6 +218,8 @@ class YeelightBleLamp:
             _LOGGER.debug("%s: lamp closed the connection", self.name)
         self._client = None
         self._notify_active = False
+        if not self.live_feedback:
+            self._fire_callbacks()  # availability also depends on the connection
 
     async def _connect(self, *, interactive_pair_timeout: float = 0.0) -> None:
         """Connect and pair. Caller must hold the lock."""
@@ -487,7 +494,9 @@ class YeelightBleLamp:
             if not recheck:
                 return self.state
             _LOGGER.debug("%s: checking whether its replies can be read again", self.name)
-            self._link_local = True
+            # _connect() decides whether the link is readable. If connecting
+            # fails, try again after the interval, not with every poll.
+            self._link_lost_at = time.monotonic()
         if time.monotonic() - self._last_command < TRANSITION_QUIET_TIME:
             return self.state
         async with self._lock:
@@ -518,6 +527,10 @@ class YeelightBleLamp:
                         self._mark_link_unreadable()
                         self._schedule_idle_disconnect()
                         return self.state
+                    # Do not keep a connection the lamp no longer answers on:
+                    # the next poll or command starts with a fresh one.
+                    self._cancel_idle_timer()
+                    await self._disconnect()
                     # Counted by the coordinator: unavailable after a few in a row.
                     raise NoResponseError(f"{self.name} did not answer the state request") from err
         return self.state

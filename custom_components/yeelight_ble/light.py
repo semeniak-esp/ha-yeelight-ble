@@ -97,8 +97,11 @@ class YeelightBleLight(CoordinatorEntity[YeelightBleCoordinator], RestoreEntity,
     @property
     def available(self) -> bool:
         if not self._lamp.live_feedback:
-            # Nothing read back: available while HA still hears the lamp advertise.
-            return bluetooth.async_address_present(self.hass, self._lamp.address, connectable=True)
+            # Nothing read back: available while HA still hears the lamp
+            # advertise (it may stop doing so while connected).
+            return self._lamp.is_connected or bluetooth.async_address_present(
+                self.hass, self._lamp.address, connectable=True
+            )
         return self.coordinator.last_update_success
 
     @property

@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/semeniak-esp/ha-yeelight-ble/releases"><img src="https://img.shields.io/github/v/release/semeniak-esp/ha-yeelight-ble?style=flat-square" alt="Release"></a>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?style=flat-square" alt="HACS Custom"></a>
-  <img src="https://img.shields.io/badge/Home%20Assistant-2025.2%2B-41BDF5?style=flat-square&logo=homeassistant&logoColor=white" alt="Home Assistant 2025.2+">
+  <img src="https://img.shields.io/badge/Home%20Assistant-2025.3%2B-41BDF5?style=flat-square&logo=homeassistant&logoColor=white" alt="Home Assistant 2025.3+">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/semeniak-esp/ha-yeelight-ble?style=flat-square" alt="License"></a>
 </p>
 

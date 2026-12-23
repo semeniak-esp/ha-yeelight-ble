@@ -222,3 +222,124 @@ async def test_candela_with_monitor_feedback(hass: HomeAssistant, monkeypatch, n
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         assert "hci_monitor" not in hass.data.get(D, {})  # stopped with the last lamp
+
+
+def monitored_lamp(hass, monkeypatch, *, answers: bool = True):
+    """A Candela read through the monitor. link["local"] = False: via a proxy."""
+    from .hci_frames import le_connection_complete, notification
+
+    link = {"local": True}
+    clients: list = []
+
+    def monitor():
+        return hass.data[DOMAIN]["hci_monitor"]
+
+    class Lamp(FakeClient):
+        def __init__(self):
+            super().__init__(hang_subscribe=True)
+            if link["local"]:
+                monitor().handle_frame(le_connection_complete(0x40, ADDRESS))
+
+        async def write_gatt_char(self, _uuid, data, *args, **kwargs):
+            self.writes.append(bytes(data))
+            if not link["local"]:
+                return
+            if data[1] == 0x67:
+                monitor().handle_frame(notification(0x40, b"\x43\x63\x01" + bytes(15)))
+            if data[1] == 0x44 and answers:
+                monitor().handle_frame(notification(0x40, b"\x43\x45\x01\x46\x02" + bytes(13)))
+
+    async def fake_establish(*_a, **_k):
+        clients.append(Lamp())
+        return clients[-1]
+
+    monkeypatch.setattr(dev, "establish_connection", fake_establish)
+    monkeypatch.setattr(dev, "INTER_COMMAND_DELAY", 0)
+    monkeypatch.setattr(dev, "STATE_RESPONSE_TIMEOUT", 0.05)
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=ADDRESS, title="Candela",
+        data={CONF_ADDRESS: ADDRESS, CONF_MODEL: "Candela"},
+    )
+    entry.add_to_hass(hass)
+    return entry, clients, link, monitor
+
+
+async def test_poll_through_proxy_shows_assumed_state(
+    hass: HomeAssistant, monkeypatch, no_hci_monitor
+) -> None:
+    """Found out by a poll, with the lamp state itself unchanged."""
+    from .hci_frames import disconnect_complete
+
+    no_hci_monitor.return_value = True
+    entry, clients, link, monitor = monitored_lamp(hass, monkeypatch)
+    p1, p2, p3, p4 = bt_patches()
+    with p1, p2, p3, p4:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get("light.candela").attributes.get("assumed_state") is None
+        link["local"] = False
+        monitor().handle_frame(disconnect_complete(0x40))
+        clients[-1].is_connected = False
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get("light.candela").attributes.get("assumed_state") is True
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_failed_setup_closes_the_connection(
+    hass: HomeAssistant, monkeypatch, no_hci_monitor
+) -> None:
+    no_hci_monitor.return_value = True
+    entry, clients, _link, _monitor = monitored_lamp(hass, monkeypatch, answers=False)
+    p1, p2, p3, p4 = bt_patches()
+    with p1, p2, p3, p4:
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
+        assert clients and not any(c.is_connected for c in clients)
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_write_only_lamp_follows_presence(hass: HomeAssistant, track_unavailable) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=ADDRESS, title="Candela",
+        data={CONF_ADDRESS: ADDRESS, CONF_MODEL: "Candela"},
+    )
+    entry.add_to_hass(hass)
+    p1, p2, p3, p4 = bt_patches()
+    with p1, p2, p3 as register, p4 as present:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get("light.candela").state != "unavailable"
+        present.return_value = False
+        track_unavailable.call_args[0][1](service_info())
+        assert hass.states.get("light.candela").state == "unavailable"
+        present.return_value = True
+        register.call_args[0][1](service_info(), None)  # heard again
+        assert hass.states.get("light.candela").state != "unavailable"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_stopped_monitor_is_started_again(hass: HomeAssistant) -> None:
+    from custom_components.yeelight_ble import async_monitor_attach
+    from custom_components.yeelight_ble.hcimon import HciMonitor
+    from custom_components.yeelight_ble.protocol import Model
+
+    def start(self, loop=None):
+        self._sock = MagicMock()
+        return True
+
+    with patch.object(HciMonitor, "start", start):
+        first = dev.YeelightBleLamp(BLE, Model.CANDELA)
+        detach_first = async_monitor_attach(hass, first)
+        monitor = hass.data[DOMAIN]["hci_monitor"]
+        monitor.stop()  # what a read error does
+        assert first.link_check() is False  # missed this connection...
+        assert monitor.running  # ...but sees the next one
+        monitor.stop()
+        detach_second = async_monitor_attach(hass, dev.YeelightBleLamp(BLE, Model.CANDELA))
+        assert monitor.running and hass.data[DOMAIN]["hci_monitor"] is monitor
+        detach_first()
+        assert monitor.running
+        detach_second()
+        assert not monitor.running
